@@ -6,11 +6,13 @@ Configurable combat overhaul fork of [WinterMeat's Overkill VI](https://github.c
 
 - **No accidental pistol-whip head explosions:** melee strikes with a firearm are detected via melee combat state and treated as blunt melee instead of point-blank gunshots. Blunt/unarmed dismemberment is off by default (toggleable in PengVIn settings); switched on, only heavy blows take a piece off.
 - **Live dismemberment & damage controls:** adjust **Dismemberment chance (%)** (`0–100%`) and **Damage threshold scale** (`0.25–3.0x`) directly in PengVIn's mod settings.
-- **Seamless slow-motion:** smooth combat slowdown on kills *without* hijacking your camera when **Kill Cam** is off, which is the default.
+- **Seamless slow-motion:** smooth combat slowdown on kills *without* hijacking your camera when **Kill Cam** is off (default), with live sliders for chance (`0–100%`), speed, duration, ease-out recovery, and cooldown.
 - **Brutal Fistfights:**
-  - **Dynamic melee damage scaling:** punches start at configurable reduced damage (default `45%`) and ramp up with each landed strike so fistfights last longer and feel heavier. A strike that kills in one hit is not refunded: the damage is only scaled when the target survives it.
-  - **Melee hit-stop:** brief crisp impact slow-mo (`~55 ms`) on landed melee strikes.
-  - **Escalating blood:** heavy melee exchanges leave progressive blood splatters (at most one a second per person).
+  - **Dynamic melee damage ramp:** punches start at configurable reduced damage (`0–100%`, default `25%`), ramp up per landed strike (`+5%`/hit up to a configurable cap), and reset after an inactivity pause (`3.5 s`). Strikes that kill in one hit are not refunded.
+  - **Training / sparring mode:** live toggle that heavily reduces melee damage for both you and NPCs for practicing combos.
+  - **Tunable melee hit-stop:** crisp impact slow-mo (`45 ms` at `5%` speed by default) with live duration, speed, cooldown, and strong-hit-only filter.
+  - **Progressive facial injuries & blood:** stacks bruising/blood damage packs on opponents' faces and spawns throttled blood pools as brawls escalate.
+- **Ambient corpse persistence (optional):** off by default; retains nearby ambient corpses for a configurable time and count before releasing them to engine cleanup.
 
 > **Note:** Disable stock **Overkill VI** when using **Brutal Overkill** so the two don't run side by side.
 
