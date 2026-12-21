@@ -1,3 +1,5 @@
+//! Modified by gw1337x, 2026-12-21: entry point of the Brutal Overkill fork.
+//!
 //! Overkill VI for PengVIn. All of the mod is in port/, as in its own repository.
 
 use std::ffi::c_void;

@@ -1,3 +1,5 @@
+// Modified by gw1337x, 2026-12-21: Brutal Overkill's settings are registered with PengVIn and applied live.
+//
 // Overkill as a native Linux mod for PengVIn. All logic is in overkill_core.hpp, which talks to a VISE host:
 // this file is that host, over PengVIn's mod ABI.
 #include "overkill_core.hpp"
@@ -93,6 +95,7 @@ void on_bool_change(uintptr_t user, uint32_t, bool value)
     case 2: overkill::g_cfg.fatal_cuts = value; break;
     case 3: overkill::g_cfg.dying = value; break;
     case 4: overkill::g_cfg.blood_pools = value; break;
+    // these two change the game's code: overkill::tick puts them in place on its next run, on the game thread
     case 5: overkill::g_cfg.full_limbs = value; break;
     case 6: overkill::g_cfg.post_mortem = value; break;
     case 7: overkill::g_cfg.spare_companions = value; break;
@@ -122,6 +125,7 @@ void on_float_change(uintptr_t user, uint32_t, double value)
     }
 }
 
+// PengVIn's values over overkill.ini's: at the start, and after each re-read of the file while the game runs.
 void apply_host_config()
 {
     if (!pv::host || !pv::host->config.get_bool || !pv::host->config.get_float) return;
@@ -198,9 +202,7 @@ void on_tick(uintptr_t, uint32_t, double dt, bool player_ready)
     static enum { Waiting, Running, Off } state = Waiting;
     if (state == Waiting && player_ready) {
         state = overkill::start(&g_vise, 0, g_ini_path.c_str(), false) ? Running : Off;
-        if (state == Running) {
-            apply_host_config();
-        } else {
+        if (state == Off) {
             constexpr std::string_view why = "Overkill is off: see its log";
             pv::host->toast(pv::host->ctx, {why.data(), why.size()}, 6000);
         }
@@ -219,6 +221,7 @@ extern "C" VISE_PLUGIN_EXPORT bool pengvin_mod_entry(const pv::Host* host, Callb
     pv::host = host;
     g_ini_path = std::string(host->mod_dir.data, host->mod_dir.len) + "/overkill.ini";
     register_host_config(host);
+    overkill::g_host_settings = apply_host_config; // PengVIn's settings win over overkill.ini's
     g_vise.size = sizeof g_vise;
     g_vise.abi_major = VISE_ABI_MAJOR;
     g_vise.abi_minor = VISE_ABI_MINOR;

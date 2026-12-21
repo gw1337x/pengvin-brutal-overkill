@@ -3,6 +3,21 @@
 Overkill VI is written and maintained by WinterMeat. It is distributed under
 **GPL-3.0-only** (see LICENSE).
 
+## Fork
+
+Brutal Overkill is a modified version of WinterMeat's
+[Overkill VI](https://github.com/WinterMeat/OverkillVI) 1.3.0, by **gw1337x**, under the same
+**GPL-3.0-only** license. Modified 2026-12-21:
+
+- `port/overkill_core.hpp`: pistol-whip and bare-fist detection, blunt and blade dismemberment switches,
+  dismemberment chance and damage threshold scale, seamless kill slow motion, Brutal Fistfights.
+- `port/overkill_pengvin.cpp`: settings registered with PengVIn and applied live.
+- `src/lib.rs`, `overkill.ini`, `mod.toml`, `Cargo.toml` and the documentation: the fork's name, defaults and notes.
+
+Please report problems with this fork here, not to WinterMeat. The sources below are those of Overkill VI.
+
+## Sources
+
 | Resource | Author / project | How it was used | License / notice |
 | --- | --- | --- | --- |
 | [BBC chainsaw native dismemberment integration](https://github.com/fxceless/bbc-mods/blob/7bd9aadd38333dccaf5fc6fa9d39ff86602fc47a/mods/chainsaw/src/rva.rs#L1911) | fxceless and bbc-mods contributors | Research reference for CDismembermentMgr, the request layout, the force flag, limb bits and CPed pool handles. The C++ code was written independently, and its signatures and layout were checked against the local executable. | GPL-3.0. Overkill is GPL-3.0-only and ships its complete source. The reference repository is not bundled. |
