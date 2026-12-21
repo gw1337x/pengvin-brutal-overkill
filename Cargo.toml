@@ -1,0 +1,21 @@
+[package]
+name = "brutal-overkill"
+description = "Brutal Overkill — configurable dismemberment, seamless slow-mo, and Brutal Fistfights for PengVIn (fork of Overkill VI)"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "brutal_overkill"
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1.2"
+
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true
+
+[workspace]

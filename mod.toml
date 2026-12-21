@@ -1,0 +1,7 @@
+name = "Brutal Overkill"
+version = "1.0.0"
+author = "WinterMeat, Brutal fork by gw1337x"
+description = "Configurable dismemberment (no pistol-whip head explosions), seamless combat slow-mo, and Brutal Fistfights with live PengVIn settings."
+library = "libbrutal_overkill.so"
+abi = "1.4"
+enabled = false

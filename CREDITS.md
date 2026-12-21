@@ -1,0 +1,20 @@
+# Credits and source provenance
+
+Overkill VI is written and maintained by WinterMeat. It is distributed under
+**GPL-3.0-only** (see LICENSE).
+
+| Resource | Author / project | How it was used | License / notice |
+| --- | --- | --- | --- |
+| [BBC chainsaw native dismemberment integration](https://github.com/fxceless/bbc-mods/blob/7bd9aadd38333dccaf5fc6fa9d39ff86602fc47a/mods/chainsaw/src/rva.rs#L1911) | fxceless and bbc-mods contributors | Research reference for CDismembermentMgr, the request layout, the force flag, limb bits and CPed pool handles. The C++ code was written independently, and its signatures and layout were checked against the local executable. | GPL-3.0. Overkill is GPL-3.0-only and ships its complete source. The reference repository is not bundled. |
+| WinterMeat's fork of QuicksilverVI (formerly released as Quicksilver World Controls) | WinterMeat (fork of [QuicksilverVI](https://github.com/ApolloVulpez/QuicksilverVI) by ApolloVulpez) | Source of the verified dismemberment request, ped-pool and entity-handle code (GTA VI 1.0.2.1 offsets and signatures), and of the limp-ragdoll request used for bleeding out. Quicksilver World Controls 0.3.0 to 0.4.1 bundled Overkill's core. | GPL-3.0-only. |
+| [VISE](https://github.com/letilav0/VISE) | letilav0 and contributors | Required runtime, native invoker, plugin lifecycle, logging and custom-menu API. The SDK headers in include/ come from VISE. | MIT. The full notice is in LICENSES/VISE-MIT.txt. The runtime is installed separately. |
+| [Kerosene](https://github.com/ACDevkit/Kerosene) | ACDevkit and the Kerosene contributors | Overkill's settings pages in Kerosene's menu use its addon ABI. `include/kerosene_abi.h` declares that ABI's layout anew for Overkill; nothing of Kerosene is bundled. | MIT. Kerosene is installed separately. |
+| [ViceHook](https://github.com/0x000NULL/vicehook) | 0x000NULL and contributors | Runs Overkill when VISE is absent (script, natives, log), and draws the setup guide. Its exports are looked up at run time; nothing of ViceHook is bundled or linked. | MIT. ViceHook is installed separately. |
+
+GTA VI and its assets belong to their respective owners. This repository contains
+only the mod's source, SDK headers, build script and documentation. It does not
+distribute game executables or any extracted game data.
+
+## Native gore switches
+
+The three switches Overkill turns on in the game's own dismemberment code (gunshot dismemberment chance, full limbs from gunshots, cuts long after death) were found by **Ridz** in **GoreVI**. Overkill writes them anew against the game's code; no GoreVI code is used.
