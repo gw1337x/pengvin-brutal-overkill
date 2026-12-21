@@ -153,7 +153,7 @@ struct Config {
     float melee_step_pct = 5.f;           // percentage points added per landed melee hit (0..100)
     float melee_max_pct = 100.f;          // max melee damage percentage cap (1..100)
     float melee_reset_ms = 3500.f;        // inactivity ms before melee combo resets (500..10000)
-    bool melee_training = false;          // sparring mode: non-fatal melee refunds + reduced AI melee damage
+    bool melee_training = false;          // sparring mode: heavily reduces surviving melee damage + AI melee damage
     bool melee_facial_injuries = true;    // progressive facial bruising/blood damage packs during fistfights
     bool melee_hitstop = true;            // brief impact slow-mo on landed player melee strikes
     float hitstop_duration_ms = 45.f;     // melee hit-stop duration in ms (10..150)
@@ -953,6 +953,7 @@ void on_kill(const vise::NativeHandle& victim, const vise::NativeHandle& player,
     cur_recover = g_cfg.slowmo_recover;
     cur_cooldown = g_cfg.slowmo_cooldown;
     frozen_for = 0;
+    fine_time::set(true);
     if (g_cfg.kill_cam) {
         hold = (std::max)(g_cfg.slowmo_seconds, g_cfg.cam_seconds[kind]);
         if (g_cfg.cam_adv[kind] && start_adv(victim, a, kind)) {
@@ -985,6 +986,7 @@ void trigger_hitstop(float speed, float duration_s, float cooldown_s)
     cur_speed = speed;
     cur_recover = (std::min)(.04f, duration_s);
     cur_cooldown = cooldown_s;
+    fine_time::set(true);
     set_scale(cur_speed);
 }
 void end()
@@ -1047,16 +1049,15 @@ constexpr uint32_t joaat(const char* s)
 void apply_facial_injury(const vise::NativeHandle& ped, int hits)
 {
     if (!g_cfg.melee_facial_injuries || hits < 2) return;
+    // Standard RAGE melee face damage pack names (unrecognized hashes are safely ignored by the engine).
     static constexpr uint32_t kPacks[] = {
         joaat("TD_MELEE_FACE_L"),
         joaat("TD_MELEE_FACE_R"),
         joaat("TD_MELEE_FACE_JAW"),
-        joaat("TD_MELEE_FACE_NOSE"),
-        joaat("TD_BLOOD_HEAD"),
     };
     const int stage = (hits - 2) / 2;
     const uint32_t pack = kPacks[stage % int(sizeof(kPacks) / sizeof(kPacks[0]))];
-    const float dmg = (std::min)(1.0f, 0.35f + 0.15f * float(stage));
+    const float dmg = (std::min)(1.0f, 0.35f + 0.20f * float(stage));
     g_inv.invoke_void(vise::natives::PED::APPLY_PED_DAMAGE_PACK, ped, pack, dmg, 1.0f);
 }
 
@@ -1123,8 +1124,7 @@ void tick()
         }
         if (drop_it) {
             release_one(c.ped);
-            g_list[i] = g_list.back();
-            g_list.pop_back();
+            g_list.erase(g_list.begin() + ptrdiff_t(i));
         } else {
             ++i;
         }
@@ -1845,21 +1845,25 @@ void scan()
             if (t.health <= 0) t.dead_at = g_time;
             continue;
         }
-        if (t.skip || (t.cut & game::burst_mask) == game::burst_mask) continue;
+        if (t.skip) continue;
         if (!game::to_handle(ent, h)) continue;
         if (player.valid() && h.lo == player.lo && h.hi == player.hi) { g_player_id = id; t.skip = true; continue; }
 
         const int32_t now = g_inv.call<int32_t>(vise::natives::ENTITY::GET_ENTITY_HEALTH, h);
         int32_t drop = t.health - now;
-        if (t.health > 0 && now <= 0) {
+        const bool just_died = t.health > 0 && now <= 0;
+        if (just_died) {
             uint32_t kb = 0;
             const BonePart* kp = hit_part(h, kb);
             slowmo::on_kill(h, player, is_bleeding(h), (t.cut & 1) || (kp && kp->limb == 0));
             t.dead_at = g_time;
             t.corpse_ready = false;
+            if (g_cfg.keep_corpses && !settling && g_time - t.seen_at >= 3.0 && !spared(h, partner, your_group))
+                corpses::claim(h);
         }
         if (now > 0) t.dead_at = 0;
         t.health = now;
+        if ((t.cut & game::burst_mask) == game::burst_mask) continue;
         if (t.max_health <= 0) t.max_health = (std::max)(now, 1);
 
         // A corpse loses no health, so a hit on it shows only as damage from a ped or a vehicle: it is cut by the same
@@ -1877,7 +1881,7 @@ void scan()
                 continue;
             corpse = true;
         }
-        if (!corpse && drop < kSmallestHit * t.max_health) {
+        if (!corpse && drop < kSmallestHit * t.max_health && !g_cfg.melee_training) {
             // too small to matter: forget who did it, so an old hit can't vouch for a later health change
             g_inv.invoke_void(vise::natives::ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, h);
             continue;
@@ -1906,29 +1910,35 @@ void scan()
             continue;
         }
 
+        uint32_t raw_bone = 0;
+        const BonePart* part = hit_part(h, raw_bone);
+
         // Brutal Fistfights: dynamic melee damage scaling, sparring mode, hit-stop, facial injuries, and blood.
-        if ((src.type == TBlunt || (src.unarmed && src.is_melee)) && src.by_player && !corpse) {
+        const bool is_fist_or_blunt = src.type == TBlunt || (src.unarmed && src.is_melee);
+        const bool is_training_melee = g_cfg.melee_training && (is_fist_or_blunt || src.type == TBlade);
+        if ((is_fist_or_blunt || is_training_melee) && src.by_player && !corpse) {
             const double reset_s = std::clamp(double(g_cfg.melee_reset_ms), 500.0, 10000.0) * 0.001;
             if (g_time - t.last_melee_at > reset_s) t.melee_hits = 0;
             ++t.melee_hits;
             t.last_melee_at = g_time;
             const int32_t raw_drop = drop;
-            if (g_cfg.melee_training && now > 0) {
-                const int32_t floor_hp = (std::min)(t.max_health, (std::max)(25, t.max_health / 4));
+            if (g_cfg.melee_training && now > 0 && raw_drop > 0) {
+                // Sparring refund: keep ~10% of the blow, never healing above pre-hit health.
+                const int32_t pre_hit = (std::min)(t.max_health, now + raw_drop);
                 const int32_t keep = (std::max)(1, raw_drop / 10);
-                const int32_t target_hp = (std::max)(floor_hp, now + (raw_drop - keep));
-                const int32_t restored = (std::min)(t.max_health, target_hp);
+                const int32_t refund = raw_drop - keep;
+                const int32_t restored = (std::min)(pre_hit, now + refund);
                 if (restored > now) {
                     g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_HEALTH, h, restored, vise::NativeHandle{}, false, false);
                     t.health = restored;
                     drop = (std::max)(0, raw_drop - (restored - now));
                 }
-            } else if (g_cfg.brutal_fistfights && now > 0) {
+            } else if (g_cfg.brutal_fistfights && is_fist_or_blunt && now > 0 && raw_drop > 0) {
                 const float max_s = std::clamp(g_cfg.melee_max_pct * 0.01f, 0.01f, 1.0f);
                 const float start_s = (std::min)(max_s, std::clamp(g_cfg.melee_start_scale, 0.0f, 1.0f));
                 const float step_s = std::clamp(g_cfg.melee_step_pct * 0.01f, 0.0f, 1.0f);
                 const float scale = (std::min)(max_s, start_s + step_s * float(t.melee_hits - 1));
-                if (scale < 0.99f && raw_drop > 0) {
+                if (scale < 0.99f) {
                     const int32_t keep = int32_t(float(raw_drop) * scale + 0.5f);
                     const int32_t refund = raw_drop - keep;
                     if (refund > 0) {
@@ -1939,29 +1949,30 @@ void scan()
                     }
                 }
             }
-            if (g_cfg.melee_hitstop &&
-                (!g_cfg.hitstop_strong_only || float(raw_drop) >= g_cfg.hitstop_strong_threshold)) {
+            if (is_fist_or_blunt && g_cfg.melee_hitstop &&
+                (!g_cfg.hitstop_strong_only || now <= 0 || float(raw_drop) >= g_cfg.hitstop_strong_threshold)) {
                 const float hs_speed = std::clamp(g_cfg.hitstop_scale_pct * 0.01f, 0.05f, 0.90f);
                 const float hs_dur = std::clamp(g_cfg.hitstop_duration_ms * 0.001f, 0.010f, 0.150f);
                 const float hs_cd = std::clamp(g_cfg.hitstop_cooldown_ms * 0.001f, 0.0f, 2.0f);
                 slowmo::trigger_hitstop(hs_speed, hs_dur, hs_cd);
             }
-            if (t.melee_hits >= 2 && g_time - t.last_splat_at >= 1.0) {
-                t.last_splat_at = g_time;
-                apply_facial_injury(h, t.melee_hits);
-                if (g_cfg.blood_pools && t.melee_hits >= 3)
+            if (is_fist_or_blunt) {
+                const bool head_hit = !part || part->limb == 0;
+                if (g_cfg.melee_facial_injuries && head_hit && t.melee_hits >= 2 && (t.melee_hits % 2 == 0))
+                    apply_facial_injury(h, t.melee_hits);
+                if (g_cfg.blood_pools && t.melee_hits >= 3 && g_time - t.last_splat_at >= 1.0) {
+                    t.last_splat_at = g_time;
                     g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOLS_FOR_PED, h);
+                }
             }
         }
-        if (g_cfg.keep_corpses && now <= 0 && !corpse) corpses::claim(h);
+        if (!corpse && drop < kSmallestHit * t.max_health) continue;
 
         // What comes off, by the tuning of the weapon (or its type) that did it:
         //  - an explosion right on top of the body, heavy enough for the torso: everything
         //  - a hit on a limb or the head that clears that part's threshold: only that part
         //  - a torso hit that clears the torso's threshold: nothing comes off, they go down to bleed out
         // Range falloff scales how much of the hit counts first.
-        uint32_t raw_bone = 0;
-        const BonePart* part = hit_part(h, raw_bone);
         const int tp = part && part->limb >= 0 ? part_kind(part->limb) : TpTorso;
         const bool blunt = src.type == TBlunt || src.unarmed;
         const Tune& base = effective(src.type, src.weapon);
@@ -3438,12 +3449,18 @@ inline void tick(double dt)
         }
         return;
     }
-    if (g_cfg.melee_training != g_training_applied) {
-        if (g_cfg.melee_training)
-            g_inv.invoke_void(vise::natives::PED::SET_AI_MELEE_WEAPON_DAMAGE_MODIFIER, 0.15f);
-        else
+    {
+        static double next_training_refresh = 0;
+        if (g_cfg.melee_training) {
+            if (!g_training_applied || g_time >= next_training_refresh) {
+                g_inv.invoke_void(vise::natives::PED::SET_AI_MELEE_WEAPON_DAMAGE_MODIFIER, 0.15f);
+                g_training_applied = true;
+                next_training_refresh = g_time + 2.0;
+            }
+        } else if (g_training_applied) {
             g_inv.invoke_void(vise::natives::PED::RESET_AI_MELEE_WEAPON_DAMAGE_MODIFIER);
-        g_training_applied = g_cfg.melee_training;
+            g_training_applied = false;
+        }
     }
     slowmo::tick();
     corpses::tick();
