@@ -61,9 +61,15 @@ inline void* place_near(uintptr_t site, const void* bytes, size_t n)
     return nullptr;
 }
 
-// Writes 8 bytes over the game's code: with one store where they are aligned.
-inline bool write_code(uintptr_t at, const void* bytes)
+inline void* place_near_rw(uintptr_t site, const void* bytes, size_t n)
 {
+    return place_near(site, bytes, n);
+}
+
+// Writes 8 bytes over the game's code: with one store where they are aligned.
+inline bool write_code(uintptr_t at, const void* bytes, const void* expected = nullptr)
+{
+    if (expected && std::memcmp(reinterpret_cast<const void*>(at), expected, 8) != 0) return false;
     DWORD old = 0;
     if (!VirtualProtect(reinterpret_cast<void*>(at), 8, PAGE_EXECUTE_READWRITE, &old)) return false;
     if (at % 8 == 0) {
@@ -78,8 +84,9 @@ inline bool write_code(uintptr_t at, const void* bytes)
     return true;
 }
 
-inline bool write_code_n(uintptr_t at, const void* bytes, size_t n)
+inline bool write_code_n(uintptr_t at, const void* bytes, size_t n, const void* expected = nullptr)
 {
+    if (expected && std::memcmp(reinterpret_cast<const void*>(at), expected, n) != 0) return false;
     DWORD old = 0;
     if (!VirtualProtect(reinterpret_cast<void*>(at), n, PAGE_EXECUTE_READWRITE, &old)) return false;
     std::memcpy(reinterpret_cast<void*>(at), bytes, n);

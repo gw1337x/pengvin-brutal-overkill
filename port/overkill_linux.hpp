@@ -4,7 +4,9 @@
 #pragma once
 
 #include <strings.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -110,14 +112,29 @@ inline void* place_near(uintptr_t, const void* bytes, size_t n)
     return reinterpret_cast<void*>(host->hooks.alloc_near_stub(static_cast<const uint8_t*>(bytes), n));
 }
 
-inline bool write_code(uintptr_t at, const void* bytes)
+// Allocates a PengVIn-owned page within +/-2 GiB of the title image via alloc_near_stub (dedicated
+// 64 KiB-aligned reservation), then switches it to RW (non-exec) so fine_time can toggle its timestep
+// with a single float store instead of live-patching code during gameplay.
+inline void* place_near_rw(uintptr_t site, const void* bytes, size_t n)
 {
-    return host->memory_ext.patch_live(host->memory_ext.ctx, at, nullptr, static_cast<const uint8_t*>(bytes), 8);
+    void* p = place_near(site, bytes, n);
+    if (!p) return nullptr;
+    const long ps = sysconf(_SC_PAGESIZE);
+    const size_t page_sz = ps > 0 ? static_cast<size_t>(ps) : 4096u;
+    const size_t len = (n + page_sz - 1) & ~(page_sz - 1);
+    return mprotect(p, len, PROT_READ | PROT_WRITE) == 0 ? p : nullptr;
 }
 
-inline bool write_code_n(uintptr_t at, const void* bytes, size_t n)
+inline bool write_code(uintptr_t at, const void* bytes, const void* expected = nullptr)
 {
-    return host->memory_ext.patch_live(host->memory_ext.ctx, at, nullptr, static_cast<const uint8_t*>(bytes), n);
+    return host->memory_ext.patch_live(host->memory_ext.ctx, at, static_cast<const uint8_t*>(expected),
+                                       static_cast<const uint8_t*>(bytes), 8);
+}
+
+inline bool write_code_n(uintptr_t at, const void* bytes, size_t n, const void* expected = nullptr)
+{
+    return host->memory_ext.patch_live(host->memory_ext.ctx, at, static_cast<const uint8_t*>(expected),
+                                       static_cast<const uint8_t*>(bytes), n);
 }
 
 inline void clear_byte(uintptr_t at)

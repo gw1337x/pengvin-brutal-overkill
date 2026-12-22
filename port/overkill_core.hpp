@@ -77,7 +77,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.1.1 (Brutal Overkill, based on Overkill 1.3.0)";
+inline constexpr const char* kVersion = "1.1.2 (Brutal Overkill, based on Overkill 1.3.0)";
 
 namespace {
 
@@ -620,14 +620,59 @@ constexpr uintptr_t kSites[2] = {0x0222607D, 0x0222609C};  // vmovss xmm1|xmm3, 
 constexpr size_t kSiteGap = size_t(kSites[1] - kSites[0]);
 constexpr size_t kSpan = kSiteGap + 8;                     // both sites live in one 39-byte span on the same page
 constexpr uint8_t kRegs[2] = {0x0D, 0x1D};
+constexpr float kTinyStep = 1e-9f;
 const void* value = nullptr;
+float* rw_value = nullptr; // writable near float: zero runtime code-patching when available
 float original = 1.f / 30.f;
 uint8_t saved_span[kSpan]{};
 uint8_t patched_span[kSpan]{};
 bool ready = false, fine = false;
-bool patched = false;
+bool patched = false;       // true while the tiny step is active (for hit-stop guard)
+bool sites_patched = false; // true while the two instructions point at value/rw_value
 bool warned_differ = false;
-// Checks the two sites and makes our value; the code is changed only while slow-mo or hit-stop runs (set).
+
+inline void store_rw(float v)
+{
+    if (!rw_value) return;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof bits);
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(reinterpret_cast<uint32_t*>(rw_value), bits, __ATOMIC_RELEASE);
+#else
+    std::memcpy(rw_value, &bits, sizeof bits);
+#endif
+}
+
+bool patch_sites(bool on)
+{
+    if (on == sites_patched) return true;
+    const uint8_t* want = on ? saved_span : patched_span;
+    const uint8_t* next = on ? patched_span : saved_span;
+    if (os::write_code_n(g_base + kSites[0], next, kSpan, want)) {
+        sites_patched = on;
+        return true;
+    }
+    // If anything touched the 23 middle bytes, fall back to patching/restoring each 8-byte site individually.
+    if (on) {
+        if (!os::write_code(g_base + kSites[0], patched_span, saved_span)) return false;
+        if (!os::write_code(g_base + kSites[1], patched_span + kSiteGap, saved_span + kSiteGap)) {
+            os::write_code(g_base + kSites[0], saved_span, patched_span);
+            return false;
+        }
+        sites_patched = true;
+        return true;
+    } else {
+        os::write_code(g_base + kSites[0], saved_span, patched_span);
+        os::write_code(g_base + kSites[1], saved_span + kSiteGap, patched_span + kSiteGap);
+        const bool still0 = std::memcmp(reinterpret_cast<const void*>(g_base + kSites[0]), patched_span, 8) == 0;
+        const bool still1 = std::memcmp(reinterpret_cast<const void*>(g_base + kSites[1]), patched_span + kSiteGap, 8) == 0;
+        sites_patched = still0 || still1;
+        return !sites_patched;
+    }
+}
+
+// Checks the two sites and allocates a writable near float (falling back to a read-only stub if none fits).
+// With a writable near float, the two sites are redirected once here and toggled via a 1-ns float write.
 void install()
 {
     if (ready || !g_base) return;
@@ -649,8 +694,12 @@ void install()
             return;
         }
     }
-    const float tiny = 1e-9f;
-    if (!value) value = os::place_near(g_base + kSites[0], &tiny, sizeof tiny);
+    sites_patched = false; // stock bytes verified above
+    if (!rw_value && !value) {
+        rw_value = static_cast<float*>(os::place_near_rw(g_base + kSites[0], &original, sizeof original));
+        if (rw_value) value = rw_value;
+        else value = os::place_near(g_base + kSites[0], &kTinyStep, sizeof kTinyStep);
+    }
     if (!value) return;
     std::memcpy(saved_span, reinterpret_cast<const void*>(g_base + kSites[0]), kSpan);
     std::memcpy(patched_span, saved_span, kSpan);
@@ -660,25 +709,51 @@ void install()
         const int32_t disp = int32_t(reinterpret_cast<intptr_t>(value) - intptr_t(site + 8));
         std::memcpy(patched_span + off + 4, &disp, 4);
     }
+    if (rw_value) {
+        store_rw(original);
+        if (!patch_sites(true)) return;
+    }
     ready = true;
-    if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: smooth slow motion ready (game minimum step %.4f s)", original);
+    logf(rw_value ? VISE_LOG_INFO : VISE_LOG_WARN,
+         "overkill: smooth slow motion ready (%s, game minimum step %.4f s)",
+         rw_value ? "zero-patch rw float" : "fallback live patch", original);
 }
-// Patches both sites in a single write (same page) so PengVIn's patch_live runs once instead of twice.
-// Called from the script tick, on the game thread, so the timer is not running meanwhile.
+
+// Mirrors the game's own minimum step while idle so Focus / built-in slow-mo works identically to stock.
+void sync_idle()
+{
+    if (!ready || !rw_value || fine) return;
+    float cur = original;
+    if (rd(g_base + kMinRva, cur) && std::isfinite(cur) && cur > 0 && cur <= 1.f) store_rw(cur);
+}
+
 void set(bool on)
 {
     if (!ready || on == patched) return;
-    const uint8_t* want = on ? saved_span : patched_span;
-    const uint8_t* next = on ? patched_span : saved_span;
-    if (std::memcmp(reinterpret_cast<const void*>(g_base + kSites[0]), want, kSpan) != 0) return;
-    if (!os::write_code_n(g_base + kSites[0], next, kSpan)) return;
+    if (rw_value) {
+        if (on) {
+            store_rw(kTinyStep);
+        } else {
+            float cur = original;
+            if (!rd(g_base + kMinRva, cur) || !std::isfinite(cur) || cur <= 0 || cur > 1.f) cur = original;
+            store_rw(cur);
+        }
+        patched = fine = on;
+        return;
+    }
+    if (!patch_sites(on)) return;
     patched = fine = on;
 }
 void remove()
 {
     if (!ready) return;
-    set(false);
-    ready = fine = false; // the value page is kept: a game thread may still be reading it
+    if (rw_value) {
+        set(false);
+        patch_sites(false);
+    } else {
+        set(false);
+    }
+    ready = fine = patched = false; // the value page is kept: a game thread may still be reading it
 }
 } // namespace fine_time
 
@@ -1005,8 +1080,13 @@ void end()
 }
 void tick()
 {
-    // Hold fine_time patched briefly after slow-mo/hit-stop so rapid punches/kills don't re-patch every hit.
-    fine_time::set(active || g_time < fine_hold_until);
+    // With a writable near float, toggling is a 1-ns store with no Focus overlap; fallback keeps the 4 s hold.
+    if (fine_time::rw_value) {
+        fine_time::set(active);
+        if (!active) fine_time::sync_idle();
+    } else {
+        fine_time::set(active || g_time < fine_hold_until);
+    }
     const auto player = vise::game::Player::local(g_inv).ped_handle();
     if (player.valid() && g_inv.call<bool>(vise::natives::PED::IS_PED_SHOOTING, player)) last_shot = g_time;
     if (!active) return;
@@ -3454,6 +3534,7 @@ inline void tick(double dt)
 #endif
     if (!g_cfg.enabled || !game::available) {
         slowmo::stop();
+        fine_time::sync_idle();
         corpses::release_all();
         if (g_training_applied) {
             g_inv.invoke_void(vise::natives::PED::RESET_AI_MELEE_WEAPON_DAMAGE_MODIFIER);

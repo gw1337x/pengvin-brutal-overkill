@@ -10,7 +10,7 @@ Configurable combat overhaul fork of [WinterMeat's Overkill VI](https://github.c
 - **Brutal Fistfights:**
   - **Dynamic melee damage ramp:** punches start at configurable reduced damage (`0–100%`, default `25%`), ramp up per landed strike (`+5%`/hit up to a configurable cap), and reset after an inactivity pause (`3.5 s`). Strikes that kill in one hit are not refunded.
   - **Training / sparring mode:** live toggle that heavily reduces melee damage for both you and NPCs for practicing combos.
-  - **Tunable melee hit-stop:** crisp impact slow-mo (`45 ms` at `5%` speed by default) with live duration, speed, cooldown, and strong-hit-only filter.
+  - **Tunable melee hit-stop:** crisp impact slow-mo (`30 ms` at `25%` speed on strong hits by default) with live duration, speed, cooldown, and strong-hit-only filter.
   - **Progressive facial injuries & blood:** stacks bruising/blood damage packs on opponents' faces and spawns throttled blood pools as brawls escalate.
 - **Ambient corpse persistence (optional):** off by default; retains nearby ambient corpses for a configurable time and count before releasing them to engine cleanup.
 
