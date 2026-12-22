@@ -115,6 +115,11 @@ inline bool write_code(uintptr_t at, const void* bytes)
     return host->memory_ext.patch_live(host->memory_ext.ctx, at, nullptr, static_cast<const uint8_t*>(bytes), 8);
 }
 
+inline bool write_code_n(uintptr_t at, const void* bytes, size_t n)
+{
+    return host->memory_ext.patch_live(host->memory_ext.ctx, at, nullptr, static_cast<const uint8_t*>(bytes), n);
+}
+
 inline void clear_byte(uintptr_t at)
 {
     const uint8_t zero = 0;

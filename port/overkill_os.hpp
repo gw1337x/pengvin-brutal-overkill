@@ -78,6 +78,16 @@ inline bool write_code(uintptr_t at, const void* bytes)
     return true;
 }
 
+inline bool write_code_n(uintptr_t at, const void* bytes, size_t n)
+{
+    DWORD old = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(at), n, PAGE_EXECUTE_READWRITE, &old)) return false;
+    std::memcpy(reinterpret_cast<void*>(at), bytes, n);
+    VirtualProtect(reinterpret_cast<void*>(at), n, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(at), n);
+    return true;
+}
+
 // Zeroes a byte of the game's data.
 inline void clear_byte(uintptr_t at)
 {

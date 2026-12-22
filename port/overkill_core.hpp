@@ -77,7 +77,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.1.0 (Brutal Overkill, based on Overkill 1.3.0)";
+inline constexpr const char* kVersion = "1.1.1 (Brutal Overkill, based on Overkill 1.3.0)";
 
 namespace {
 
@@ -120,8 +120,8 @@ struct Config {
     float slowmo_speed = .25f;
     float slowmo_seconds = .65f;
     float slowmo_recover = .25f;
-    float slowmo_cooldown = .50f;
-    float seamless_slowmo_chance = 85.f;  // % chance for seamless kill slow-mo when KillCam is off (0..100)
+    float slowmo_cooldown = 2.0f;
+    float seamless_slowmo_chance = 45.f;  // % chance for seamless kill slow-mo when KillCam is off (0..100)
     float killcam_range = 60.f;  // metres; kills further away do not count (gunshot kills: no limit)
     bool kill_cam = false;       // kill cam: your kills slow the game and a camera watches the victim die (off: seamless_slowmo)
     float killcam_seconds = 1.5f; // how long the kill cam holds (slow motion lasts at least this long)
@@ -156,10 +156,10 @@ struct Config {
     bool melee_training = false;          // sparring mode: heavily reduces surviving melee damage + AI melee damage
     bool melee_facial_injuries = true;    // progressive facial bruising/blood damage packs during fistfights
     bool melee_hitstop = true;            // brief impact slow-mo on landed player melee strikes
-    float hitstop_duration_ms = 45.f;     // melee hit-stop duration in ms (10..150)
-    float hitstop_scale_pct = 5.f;        // simulation speed % during melee hit-stop (5..90)
-    float hitstop_cooldown_ms = 100.f;    // minimum ms between melee hit-stop pulses (0..2000)
-    bool hitstop_strong_only = false;     // only trigger hit-stop on strong hits >= threshold
+    float hitstop_duration_ms = 30.f;     // melee hit-stop duration in ms (10..150)
+    float hitstop_scale_pct = 25.f;       // simulation speed % during melee hit-stop (5..90)
+    float hitstop_cooldown_ms = 400.f;    // minimum ms between melee hit-stop pulses (0..2000)
+    bool hitstop_strong_only = true;      // only trigger hit-stop on strong hits >= threshold
     float hitstop_strong_threshold = 20.f;// minimum pre-refund raw damage for strong hit-stop (1..100)
     bool keep_corpses = false;            // retain nearby ambient corpses before releasing to engine cleanup
     float corpse_seconds = 180.f;         // seconds to retain claimed ambient corpses (10..900)
@@ -617,14 +617,17 @@ struct Rng {
 namespace fine_time {
 constexpr uintptr_t kMinRva = 0x06847660;                  // the engine's minimum slowed step (1/30 s)
 constexpr uintptr_t kSites[2] = {0x0222607D, 0x0222609C};  // vmovss xmm1|xmm3, [rip -> kMinRva]
+constexpr size_t kSiteGap = size_t(kSites[1] - kSites[0]);
+constexpr size_t kSpan = kSiteGap + 8;                     // both sites live in one 39-byte span on the same page
 constexpr uint8_t kRegs[2] = {0x0D, 0x1D};
 const void* value = nullptr;
 float original = 1.f / 30.f;
-uint8_t saved[2][8]{};
+uint8_t saved_span[kSpan]{};
+uint8_t patched_span[kSpan]{};
 bool ready = false, fine = false;
-uint8_t patched_code[2][8]{};
 bool patched = false;
-// Checks the two sites and makes our value; the code is changed only while the kill cam runs (set).
+bool warned_differ = false;
+// Checks the two sites and makes our value; the code is changed only while slow-mo or hit-stop runs (set).
 void install()
 {
     if (ready || !g_base) return;
@@ -639,38 +642,36 @@ void install()
         std::memcpy(expect[i], e, 8);
         std::memcpy(expect[i] + 4, &disp, 4);
         if (std::memcmp(reinterpret_cast<const void*>(site), expect[i], 8) != 0) {
-            logf(VISE_LOG_WARN, "overkill: timer step site differs (another mod owns it?); kill cam slow motion stays choppy");
+            if (!warned_differ) {
+                warned_differ = true;
+                logf(VISE_LOG_WARN, "overkill: timer step site differs (another mod owns it?); smooth slow-mo disabled");
+            }
             return;
         }
     }
     const float tiny = 1e-9f;
     if (!value) value = os::place_near(g_base + kSites[0], &tiny, sizeof tiny);
     if (!value) return;
+    std::memcpy(saved_span, reinterpret_cast<const void*>(g_base + kSites[0]), kSpan);
+    std::memcpy(patched_span, saved_span, kSpan);
     for (int i = 0; i < 2; ++i) {
         const uintptr_t site = g_base + kSites[i];
-        std::memcpy(saved[i], expect[i], 8);
-        std::memcpy(patched_code[i], expect[i], 8);
+        const size_t off = i == 0 ? 0 : kSiteGap;
         const int32_t disp = int32_t(reinterpret_cast<intptr_t>(value) - intptr_t(site + 8));
-        std::memcpy(patched_code[i] + 4, &disp, 4);
+        std::memcpy(patched_span + off + 4, &disp, 4);
     }
     ready = true;
     if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: smooth slow motion ready (game minimum step %.4f s)", original);
 }
-// Only during the kill cam do the two sites read our tiny step; the rest of the time the game's own code runs
-// untouched, so its own slow motion (Focus and the like, which change that step themselves) works as without
-// Overkill. Called from the script tick, on the game thread, so the timer is not running meanwhile.
+// Patches both sites in a single write (same page) so PengVIn's patch_live runs once instead of twice.
+// Called from the script tick, on the game thread, so the timer is not running meanwhile.
 void set(bool on)
 {
     if (!ready || on == patched) return;
-    for (int i = 0; i < 2; ++i) {
-        // only where the site still holds what we expect: another mod may have taken it since
-        const uint8_t* want = on ? saved[i] : patched_code[i];
-        if (std::memcmp(reinterpret_cast<const void*>(g_base + kSites[i]), want, 8) != 0) {
-            if (on) { if (i == 1) os::write_code(g_base + kSites[0], saved[0]); return; }
-            continue;
-        }
-        os::write_code(g_base + kSites[i], on ? patched_code[i] : saved[i]);
-    }
+    const uint8_t* want = on ? saved_span : patched_span;
+    const uint8_t* next = on ? patched_span : saved_span;
+    if (std::memcmp(reinterpret_cast<const void*>(g_base + kSites[0]), want, kSpan) != 0) return;
+    if (!os::write_code_n(g_base + kSites[0], next, kSpan)) return;
     patched = fine = on;
 }
 void remove()
@@ -688,6 +689,7 @@ namespace slowmo {
 constexpr uintptr_t scale_rva = 0x06DD88F4;      // the scripts' time scale (float), set by SET_TIME_SCALE
 constexpr uintptr_t scale_lock_rva = 0x098F8278; // SET_TIME_SCALE's lock byte (as Quicksilver clears it)
 bool active = false;
+double fine_hold_until = 0;
 bool is_hitstop = false; // the slowdown running is a melee hit-stop: a kill may take over from it
 double started = 0, next_allowed = 0, next_hitstop_allowed = 0, last_shot = -100, cam_last = 0;
 float last_set = 1.f, hold = 0;
@@ -953,6 +955,7 @@ void on_kill(const vise::NativeHandle& victim, const vise::NativeHandle& player,
     cur_recover = g_cfg.slowmo_recover;
     cur_cooldown = g_cfg.slowmo_cooldown;
     frozen_for = 0;
+    fine_hold_until = g_time + 4.0;
     fine_time::set(true);
     if (g_cfg.kill_cam) {
         hold = (std::max)(g_cfg.slowmo_seconds, g_cfg.cam_seconds[kind]);
@@ -977,6 +980,9 @@ void trigger_hitstop(float speed, float duration_s, float cooldown_s)
     if (!g_cfg.melee_hitstop || active || g_time < next_hitstop_allowed) return;
     float now = 0;
     if (!read_scale(now) || now < .99f || now > 1.01f) return;
+    fine_time::set(true);
+    if (!fine_time::patched) return; // avoid 1/30 s step freeze when fine_time is unavailable
+    fine_hold_until = g_time + 4.0;
     active = true;
     is_hitstop = true;
     adv = false;
@@ -986,20 +992,21 @@ void trigger_hitstop(float speed, float duration_s, float cooldown_s)
     cur_speed = speed;
     cur_recover = (std::min)(.04f, duration_s);
     cur_cooldown = cooldown_s;
-    fine_time::set(true);
     set_scale(cur_speed);
 }
 void end()
 {
     release_cam();
     active = false;
+    fine_hold_until = g_time + 4.0;
     // each has its own cooldown: a punch never holds back a kill's slow motion
     (is_hitstop ? next_hitstop_allowed : next_allowed) = g_time + cur_cooldown;
     is_hitstop = false;
 }
 void tick()
 {
-    fine_time::set(active);
+    // Hold fine_time patched briefly after slow-mo/hit-stop so rapid punches/kills don't re-patch every hit.
+    fine_time::set(active || g_time < fine_hold_until);
     const auto player = vise::game::Player::local(g_inv).ped_handle();
     if (player.valid() && g_inv.call<bool>(vise::natives::PED::IS_PED_SHOOTING, player)) last_shot = g_time;
     if (!active) return;
@@ -1025,6 +1032,7 @@ void stop()
     release_cam();
     if (active) set_scale(1.f);
     active = is_hitstop = false;
+    fine_hold_until = 0;
     fine_time::set(false);
 }
 } // namespace slowmo
@@ -1105,6 +1113,9 @@ void tick()
         return;
     }
     if (g_list.empty()) return;
+    static double next_check = 0;
+    if (g_time < next_check) return;
+    next_check = g_time + 0.25; // 4 Hz is plenty for distance/TTL cleanup
     const auto player = vise::game::Player::local(g_inv).ped_handle();
     const bool have_player = player.valid();
     const auto you = have_player ? g_inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, player, true) : vise::Vec3{};
@@ -1846,6 +1857,7 @@ void scan()
             continue;
         }
         if (t.skip) continue;
+        if ((t.cut & game::burst_mask) == game::burst_mask && t.dead_at > 0) continue;
         if (!game::to_handle(ent, h)) continue;
         if (player.valid() && h.lo == player.lo && h.hi == player.hi) { g_player_id = id; t.skip = true; continue; }
 
@@ -1958,7 +1970,7 @@ void scan()
             }
             if (is_fist_or_blunt) {
                 const bool head_hit = !part || part->limb == 0;
-                if (g_cfg.melee_facial_injuries && head_hit && t.melee_hits >= 2 && (t.melee_hits % 2 == 0))
+                if (g_cfg.melee_facial_injuries && head_hit && t.melee_hits >= 2 && t.melee_hits <= 12 && (t.melee_hits % 2 == 0))
                     apply_facial_injury(h, t.melee_hits);
                 if (g_cfg.blood_pools && t.melee_hits >= 3 && g_time - t.last_splat_at >= 1.0) {
                     t.last_splat_at = g_time;
@@ -2105,7 +2117,7 @@ void read_config()
     g_cfg.slowmo_speed = read_float("KillSlowMoSpeed", .25f, .05f, .9f);
     g_cfg.slowmo_seconds = read_float("KillSlowMoSeconds", .65f, .1f, 3.f);
     g_cfg.slowmo_recover = read_float("KillSlowMoRecover", .25f, .05f, 2.f);
-    g_cfg.slowmo_cooldown = read_float("KillSlowMoCooldown", .50f, 0.f, 30.f);
+    g_cfg.slowmo_cooldown = read_float("KillSlowMoCooldown", 2.0f, 0.f, 30.f);
     g_cfg.kill_cam = read_bool("KillCam", false);
     g_cfg.killcam_range = read_float("KillCamRange", 60.f, 10.f, 2000.f);
     g_cfg.killcam_seconds = read_float("KillCamSeconds", 1.5f, .3f, 6.f);
