@@ -4,6 +4,7 @@
 // this file is that host, over PengVIn's mod ABI.
 #include "overkill_core.hpp"
 #include <filesystem>
+#include <map>
 
 namespace {
 namespace pv = overkill::pengvin;
@@ -85,26 +86,87 @@ struct HostConfigIds {
     uint32_t logging = 0;
 } g_cfg_ids;
 
+// Tracks the last-synced value of each shared setting in data_dir/.overkill-sync.ini so startup performs a
+// 3-way merge between overkill.ini and PengVIn's persisted Mod Settings:
+//   - Host differs from last-synced -> host wins and updates overkill.ini.
+//   - Host equals last-synced and INI differs -> offline INI edit wins and pushes to host.
+class SyncStore {
+public:
+    void init(const std::string& path)
+    {
+        path_ = path;
+        values_.clear();
+        loaded_ = false;
+        dirty_ = false;
+    }
+    void load()
+    {
+        if (loaded_ || path_.empty()) return;
+        loaded_ = true;
+        values_.clear();
+        std::ifstream in(path_);
+        for (std::string line; std::getline(in, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos || eq == 0) continue;
+            values_[line.substr(0, eq)] = line.substr(eq + 1);
+        }
+    }
+    bool get_bool(const char* key, bool def)
+    {
+        load();
+        const auto it = values_.find(key);
+        if (it == values_.end()) return def;
+        return overkill::os::same_text(it->second.c_str(), "true") || it->second == "1";
+    }
+    float get_float(const char* key, float def)
+    {
+        load();
+        const auto it = values_.find(key);
+        if (it == values_.end()) return def;
+        char* end = nullptr;
+        const double v = std::strtod(it->second.c_str(), &end);
+        return (end != it->second.c_str() && std::isfinite(v)) ? static_cast<float>(v) : def;
+    }
+    void set_bool(const char* key, bool v)
+    {
+        load();
+        const std::string s = v ? "true" : "false";
+        auto it = values_.find(key);
+        if (it != values_.end() && it->second == s) return;
+        values_[key] = s;
+        dirty_ = true;
+    }
+    void set_float(const char* key, float v)
+    {
+        load();
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.4f", v);
+        auto it = values_.find(key);
+        if (it != values_.end() && it->second == buf) return;
+        values_[key] = buf;
+        dirty_ = true;
+    }
+    void flush()
+    {
+        if (!dirty_ || path_.empty()) return;
+        const std::string part = path_ + ".new";
+        {
+            std::ofstream out(part, std::ios::trunc);
+            for (const auto& [k, v] : values_) out << k << '=' << v << '\n';
+            if (!out.flush()) { std::remove(part.c_str()); return; }
+        }
+        if (std::rename(part.c_str(), path_.c_str()) == 0) dirty_ = false;
+    }
+
+private:
+    std::string path_;
+    std::map<std::string, std::string> values_;
+    bool loaded_ = false;
+    bool dirty_ = false;
+} g_sync;
+
 inline pv::Text tv(std::string_view s) { return {s.data(), s.size()}; }
-
-bool ini_bool(const char* key, bool def)
-{
-    char buf[32]{};
-    overkill::os::ini_read("overkill", key, def ? "true" : "false", buf, sizeof(buf), g_ini_path.c_str());
-    return overkill::os::same_text(buf, "true") || overkill::os::same_text(buf, "1") ||
-           overkill::os::same_text(buf, "yes") || overkill::os::same_text(buf, "on");
-}
-
-double ini_float(const char* key, double def, double lo, double hi)
-{
-    char buf[64]{};
-    overkill::os::ini_read("overkill", key, "", buf, sizeof(buf), g_ini_path.c_str());
-    if (!buf[0]) return def;
-    char* end = nullptr;
-    double v = std::strtod(buf, &end);
-    if (end == buf || !std::isfinite(v)) return def;
-    return std::clamp(v, lo, hi);
-}
 
 void init_ini_path(const pv::Host* host)
 {
@@ -116,6 +178,7 @@ void init_ini_path(const pv::Host* host)
         std::filesystem::create_directories(base, ec);
     }
     g_ini_path = base + "/overkill.ini";
+    g_sync.init(base + "/.overkill-sync.ini");
     if (!data_dir.empty() && !mod_dir.empty() && data_dir != mod_dir) {
         std::error_code ec;
         const std::string legacy = mod_dir + "/overkill.ini";
@@ -124,16 +187,16 @@ void init_ini_path(const pv::Host* host)
     }
 }
 
-void write_ini_bool(const char* key, bool value)
+bool write_ini_bool(const char* key, bool value)
 {
-    overkill::host_wrote_ini(key, value ? "true" : "false");
+    return overkill::host_wrote_ini(key, value ? "true" : "false");
 }
 
-void write_ini_float(const char* key, float value)
+bool write_ini_float(const char* key, float value)
 {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.2f", value);
-    overkill::host_wrote_ini(key, buf);
+    return overkill::host_wrote_ini(key, buf);
 }
 
 void on_bool_change(uintptr_t user, uint32_t, bool value)
@@ -141,7 +204,10 @@ void on_bool_change(uintptr_t user, uint32_t, bool value)
     auto apply = [&](bool& dst, const char* key) {
         if (dst == value) return;
         dst = value;
-        write_ini_bool(key, value);
+        if (write_ini_bool(key, value)) {
+            g_sync.set_bool(key, value);
+            g_sync.flush();
+        }
     };
     switch (user) {
     case 0: apply(overkill::g_cfg.enabled, "Enabled"); break;
@@ -176,12 +242,15 @@ void on_float_change(uintptr_t user, uint32_t, double value)
         const float next = static_cast<float>(std::clamp(value, lo, hi));
         if (std::fabs(dst - next) <= 1e-4f) return;
         dst = next;
-        write_ini_float(key, next);
+        if (write_ini_float(key, next)) {
+            g_sync.set_float(key, next);
+            g_sync.flush();
+        }
     };
     switch (user) {
     case 0: apply(overkill::g_cfg.explosion_radius, "ExplosionRadius", 1.0, 50.0); break;
     case 1: apply(overkill::g_cfg.bleed_seconds, "BleedOutSeconds", 2.0, 120.0); break;
-    case 2: apply(overkill::g_cfg.killcam_range, "KillCamRange", 10.0, 500.0); break;
+    case 2: apply(overkill::g_cfg.killcam_range, "KillCamRange", 10.0, 2000.0); break;
     case 3: apply(overkill::g_cfg.slowmo_speed, "KillSlowMoSpeed", 0.05, 1.0); break;
     case 4: apply(overkill::g_cfg.dismember_chance, "DismemberChance", 0.0, 100.0); break;
     case 5: apply(overkill::g_cfg.damage_threshold_scale, "DamageThresholdScale", 0.25, 3.0); break;
@@ -203,71 +272,82 @@ void on_float_change(uintptr_t user, uint32_t, double value)
     }
 }
 
-// PengVIn's values over overkill.ini's: at the start, and after each re-read of the file while the game runs.
-void apply_host_config()
+void reconcile_host_config()
 {
     if (!pv::host || !pv::host->config.get_bool || !pv::host->config.get_float) return;
     const auto ctx = pv::host->config.ctx;
-    if (g_cfg_ids.enabled) overkill::g_cfg.enabled = pv::host->config.get_bool(ctx, g_cfg_ids.enabled);
-    if (g_cfg_ids.dismemberment) overkill::g_cfg.dismemberment = pv::host->config.get_bool(ctx, g_cfg_ids.dismemberment);
-    if (g_cfg_ids.melee_dismember) overkill::g_cfg.melee_dismember = pv::host->config.get_bool(ctx, g_cfg_ids.melee_dismember);
-    if (g_cfg_ids.blade_dismember) overkill::g_cfg.blade_dismember = pv::host->config.get_bool(ctx, g_cfg_ids.blade_dismember);
-    if (g_cfg_ids.seamless_slowmo) overkill::g_cfg.seamless_slowmo = pv::host->config.get_bool(ctx, g_cfg_ids.seamless_slowmo);
-    if (g_cfg_ids.brutal_fistfights) overkill::g_cfg.brutal_fistfights = pv::host->config.get_bool(ctx, g_cfg_ids.brutal_fistfights);
-    if (g_cfg_ids.melee_training) overkill::g_cfg.melee_training = pv::host->config.get_bool(ctx, g_cfg_ids.melee_training);
-    if (g_cfg_ids.melee_facial_injuries) overkill::g_cfg.melee_facial_injuries = pv::host->config.get_bool(ctx, g_cfg_ids.melee_facial_injuries);
-    if (g_cfg_ids.melee_hitstop) overkill::g_cfg.melee_hitstop = pv::host->config.get_bool(ctx, g_cfg_ids.melee_hitstop);
-    if (g_cfg_ids.hitstop_strong_only) overkill::g_cfg.hitstop_strong_only = pv::host->config.get_bool(ctx, g_cfg_ids.hitstop_strong_only);
-    if (g_cfg_ids.kill_cam) overkill::g_cfg.kill_cam = pv::host->config.get_bool(ctx, g_cfg_ids.kill_cam);
-    if (g_cfg_ids.fatal_cuts) overkill::g_cfg.fatal_cuts = pv::host->config.get_bool(ctx, g_cfg_ids.fatal_cuts);
-    if (g_cfg_ids.dying_state) overkill::g_cfg.dying = pv::host->config.get_bool(ctx, g_cfg_ids.dying_state);
-    if (g_cfg_ids.blood_pools) overkill::g_cfg.blood_pools = pv::host->config.get_bool(ctx, g_cfg_ids.blood_pools);
-    if (g_cfg_ids.full_limbs) overkill::g_cfg.full_limbs = pv::host->config.get_bool(ctx, g_cfg_ids.full_limbs);
-    if (g_cfg_ids.post_mortem) overkill::g_cfg.post_mortem = pv::host->config.get_bool(ctx, g_cfg_ids.post_mortem);
-    if (g_cfg_ids.keep_corpses) overkill::g_cfg.keep_corpses = pv::host->config.get_bool(ctx, g_cfg_ids.keep_corpses);
-    if (g_cfg_ids.spare_companions) overkill::g_cfg.spare_companions = pv::host->config.get_bool(ctx, g_cfg_ids.spare_companions);
-    if (g_cfg_ids.spare_story) overkill::g_cfg.spare_story = pv::host->config.get_bool(ctx, g_cfg_ids.spare_story);
-    if (g_cfg_ids.logging) overkill::g_cfg.log = pv::host->config.get_bool(ctx, g_cfg_ids.logging);
-    if (g_cfg_ids.dismember_chance)
-        overkill::g_cfg.dismember_chance = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.dismember_chance), 0.0, 100.0));
-    if (g_cfg_ids.damage_threshold_scale)
-        overkill::g_cfg.damage_threshold_scale = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.damage_threshold_scale), 0.25, 3.0));
-    if (g_cfg_ids.melee_start_scale)
-        overkill::g_cfg.melee_start_scale = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.melee_start_scale), 0.0, 1.0));
-    if (g_cfg_ids.melee_step_pct)
-        overkill::g_cfg.melee_step_pct = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.melee_step_pct), 0.0, 100.0));
-    if (g_cfg_ids.melee_max_pct)
-        overkill::g_cfg.melee_max_pct = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.melee_max_pct), 1.0, 100.0));
-    if (g_cfg_ids.melee_reset_ms)
-        overkill::g_cfg.melee_reset_ms = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.melee_reset_ms), 500.0, 10000.0));
-    if (g_cfg_ids.hitstop_duration_ms)
-        overkill::g_cfg.hitstop_duration_ms = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.hitstop_duration_ms), 10.0, 150.0));
-    if (g_cfg_ids.hitstop_scale_pct)
-        overkill::g_cfg.hitstop_scale_pct = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.hitstop_scale_pct), 5.0, 90.0));
-    if (g_cfg_ids.hitstop_cooldown_ms)
-        overkill::g_cfg.hitstop_cooldown_ms = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.hitstop_cooldown_ms), 0.0, 2000.0));
-    if (g_cfg_ids.hitstop_strong_threshold)
-        overkill::g_cfg.hitstop_strong_threshold = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.hitstop_strong_threshold), 1.0, 100.0));
-    if (g_cfg_ids.seamless_slowmo_chance)
-        overkill::g_cfg.seamless_slowmo_chance = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.seamless_slowmo_chance), 0.0, 100.0));
-    if (g_cfg_ids.kill_slowmo_speed)
-        overkill::g_cfg.slowmo_speed = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.kill_slowmo_speed), 0.05, 1.0));
-    if (g_cfg_ids.slowmo_seconds)
-        overkill::g_cfg.slowmo_seconds = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.slowmo_seconds), 0.10, 3.0));
-    if (g_cfg_ids.slowmo_recover)
-        overkill::g_cfg.slowmo_recover = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.slowmo_recover), 0.05, 2.0));
-    if (g_cfg_ids.slowmo_cooldown)
-        overkill::g_cfg.slowmo_cooldown = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.slowmo_cooldown), 0.0, 30.0));
-    if (g_cfg_ids.corpse_seconds)
-        overkill::g_cfg.corpse_seconds = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.corpse_seconds), 10.0, 900.0));
-    if (g_cfg_ids.max_corpses)
-        overkill::g_cfg.max_corpses = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.max_corpses), 1.0, 32.0));
-    if (g_cfg_ids.explosion_radius)
-        overkill::g_cfg.explosion_radius = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.explosion_radius), 1.0, 50.0));
-    if (g_cfg_ids.bleed_out_seconds)
-        overkill::g_cfg.bleed_seconds = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.bleed_out_seconds), 2.0, 120.0));
-    if (g_cfg_ids.killcam_range)
-        overkill::g_cfg.killcam_range = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, g_cfg_ids.killcam_range), 10.0, 500.0));
+    auto merge_b = [&](uint32_t id, const char* key, bool def, bool& field) {
+        if (!id) return;
+        const bool base = g_sync.get_bool(key, def);
+        const bool host_v = pv::host->config.get_bool(ctx, id);
+        if (host_v != base) {
+            field = host_v;
+            g_sync.set_bool(key, host_v);
+        } else if (field != base) {
+            if (pv::host->config.set_bool) pv::host->config.set_bool(ctx, id, field);
+            g_sync.set_bool(key, field);
+        } else {
+            g_sync.set_bool(key, field);
+        }
+    };
+    auto merge_f = [&](uint32_t id, const char* key, float def, double lo, double hi, float& field) {
+        if (!id) return;
+        const float base = g_sync.get_float(key, def);
+        const float host_v = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, id), lo, hi));
+        const float ini_v = std::isfinite(field) ? static_cast<float>(std::clamp(static_cast<double>(field), lo, hi)) : def;
+        if (std::fabs(host_v - base) > 1e-4f) {
+            field = host_v;
+            g_sync.set_float(key, host_v);
+        } else if (std::fabs(ini_v - base) > 1e-4f) {
+            field = ini_v;
+            if (pv::host->config.set_float) pv::host->config.set_float(ctx, id, ini_v);
+            g_sync.set_float(key, ini_v);
+        } else {
+            field = ini_v;
+            g_sync.set_float(key, ini_v);
+        }
+    };
+    merge_b(g_cfg_ids.enabled, "Enabled", true, overkill::g_cfg.enabled);
+    merge_b(g_cfg_ids.dismemberment, "Dismemberment", true, overkill::g_cfg.dismemberment);
+    merge_b(g_cfg_ids.melee_dismember, "MeleeDismember", false, overkill::g_cfg.melee_dismember);
+    merge_b(g_cfg_ids.blade_dismember, "BladeDismember", true, overkill::g_cfg.blade_dismember);
+    merge_b(g_cfg_ids.seamless_slowmo, "SeamlessSlowMo", true, overkill::g_cfg.seamless_slowmo);
+    merge_b(g_cfg_ids.brutal_fistfights, "BrutalFistfights", true, overkill::g_cfg.brutal_fistfights);
+    merge_b(g_cfg_ids.melee_training, "MeleeTraining", false, overkill::g_cfg.melee_training);
+    merge_b(g_cfg_ids.melee_facial_injuries, "MeleeFacialInjuries", true, overkill::g_cfg.melee_facial_injuries);
+    merge_b(g_cfg_ids.melee_hitstop, "MeleeHitstop", true, overkill::g_cfg.melee_hitstop);
+    merge_b(g_cfg_ids.hitstop_strong_only, "HitstopStrongOnly", true, overkill::g_cfg.hitstop_strong_only);
+    merge_b(g_cfg_ids.kill_cam, "KillCam", false, overkill::g_cfg.kill_cam);
+    merge_b(g_cfg_ids.fatal_cuts, "FatalCuts", true, overkill::g_cfg.fatal_cuts);
+    merge_b(g_cfg_ids.dying_state, "DyingState", true, overkill::g_cfg.dying);
+    merge_b(g_cfg_ids.blood_pools, "BloodPools", true, overkill::g_cfg.blood_pools);
+    merge_b(g_cfg_ids.full_limbs, "FullLimbs", true, overkill::g_cfg.full_limbs);
+    merge_b(g_cfg_ids.post_mortem, "PostMortem", true, overkill::g_cfg.post_mortem);
+    merge_b(g_cfg_ids.keep_corpses, "KeepCorpses", false, overkill::g_cfg.keep_corpses);
+    merge_b(g_cfg_ids.spare_companions, "SpareCompanions", true, overkill::g_cfg.spare_companions);
+    merge_b(g_cfg_ids.spare_story, "SpareStoryCharacters", true, overkill::g_cfg.spare_story);
+    merge_b(g_cfg_ids.logging, "Logging", false, overkill::g_cfg.log);
+    merge_f(g_cfg_ids.dismember_chance, "DismemberChance", 100.0f, 0.0, 100.0, overkill::g_cfg.dismember_chance);
+    merge_f(g_cfg_ids.damage_threshold_scale, "DamageThresholdScale", 1.0f, 0.25, 3.0, overkill::g_cfg.damage_threshold_scale);
+    merge_f(g_cfg_ids.melee_start_scale, "MeleeStartScale", 0.25f, 0.0, 1.0, overkill::g_cfg.melee_start_scale);
+    merge_f(g_cfg_ids.melee_step_pct, "MeleeStepPct", 5.0f, 0.0, 100.0, overkill::g_cfg.melee_step_pct);
+    merge_f(g_cfg_ids.melee_max_pct, "MeleeMaxPct", 100.0f, 1.0, 100.0, overkill::g_cfg.melee_max_pct);
+    merge_f(g_cfg_ids.melee_reset_ms, "MeleeResetMs", 3500.0f, 500.0, 10000.0, overkill::g_cfg.melee_reset_ms);
+    merge_f(g_cfg_ids.hitstop_duration_ms, "HitstopDurationMs", 30.0f, 10.0, 150.0, overkill::g_cfg.hitstop_duration_ms);
+    merge_f(g_cfg_ids.hitstop_scale_pct, "HitstopScalePct", 25.0f, 5.0, 90.0, overkill::g_cfg.hitstop_scale_pct);
+    merge_f(g_cfg_ids.hitstop_cooldown_ms, "HitstopCooldownMs", 400.0f, 0.0, 2000.0, overkill::g_cfg.hitstop_cooldown_ms);
+    merge_f(g_cfg_ids.hitstop_strong_threshold, "HitstopStrongThreshold", 20.0f, 1.0, 100.0, overkill::g_cfg.hitstop_strong_threshold);
+    merge_f(g_cfg_ids.seamless_slowmo_chance, "SeamlessSlowMoChance", 45.0f, 0.0, 100.0, overkill::g_cfg.seamless_slowmo_chance);
+    merge_f(g_cfg_ids.kill_slowmo_speed, "KillSlowMoSpeed", 0.25f, 0.05, 1.0, overkill::g_cfg.slowmo_speed);
+    merge_f(g_cfg_ids.slowmo_seconds, "KillSlowMoSeconds", 0.65f, 0.10, 3.0, overkill::g_cfg.slowmo_seconds);
+    merge_f(g_cfg_ids.slowmo_recover, "KillSlowMoRecover", 0.25f, 0.05, 2.0, overkill::g_cfg.slowmo_recover);
+    merge_f(g_cfg_ids.slowmo_cooldown, "KillSlowMoCooldown", 2.0f, 0.0, 30.0, overkill::g_cfg.slowmo_cooldown);
+    merge_f(g_cfg_ids.corpse_seconds, "CorpseSeconds", 180.0f, 10.0, 900.0, overkill::g_cfg.corpse_seconds);
+    merge_f(g_cfg_ids.max_corpses, "MaxCorpses", 24.0f, 1.0, 32.0, overkill::g_cfg.max_corpses);
+    merge_f(g_cfg_ids.explosion_radius, "ExplosionRadius", 8.0f, 1.0, 50.0, overkill::g_cfg.explosion_radius);
+    merge_f(g_cfg_ids.bleed_out_seconds, "BleedOutSeconds", 15.0f, 2.0, 120.0, overkill::g_cfg.bleed_seconds);
+    merge_f(g_cfg_ids.killcam_range, "KillCamRange", 60.0f, 10.0, 2000.0, overkill::g_cfg.killcam_range);
+    g_sync.flush();
 }
 
 // Push only settings that actually changed via the VISE menu, presets, or live overkill.ini edits back to
@@ -278,56 +358,59 @@ void push_host_config(const overkill::Config& before)
         !pv::host->config.get_float || !pv::host->config.set_float)
         return;
     const auto ctx = pv::host->config.ctx;
-    auto sync_b = [&](uint32_t id, bool prev, bool cur) {
-        if (id && prev != cur && pv::host->config.get_bool(ctx, id) != cur)
-            pv::host->config.set_bool(ctx, id, cur);
+    auto sync_b = [&](uint32_t id, const char* key, bool prev, bool cur) {
+        if (!id || prev == cur) return;
+        if (pv::host->config.get_bool(ctx, id) != cur) pv::host->config.set_bool(ctx, id, cur);
+        g_sync.set_bool(key, cur);
     };
-    auto sync_f = [&](uint32_t id, float prev, float cur, double lo, double hi) {
+    auto sync_f = [&](uint32_t id, const char* key, float prev, float cur, double lo, double hi) {
         if (!id || !std::isfinite(cur) || std::fabs(prev - cur) <= 1e-4f) return;
         const double clamped = std::clamp(static_cast<double>(cur), lo, hi);
         if (std::fabs(pv::host->config.get_float(ctx, id) - clamped) > 1e-4)
             pv::host->config.set_float(ctx, id, clamped);
+        g_sync.set_float(key, static_cast<float>(clamped));
     };
-    sync_b(g_cfg_ids.enabled, before.enabled, overkill::g_cfg.enabled);
-    sync_b(g_cfg_ids.dismemberment, before.dismemberment, overkill::g_cfg.dismemberment);
-    sync_b(g_cfg_ids.melee_dismember, before.melee_dismember, overkill::g_cfg.melee_dismember);
-    sync_b(g_cfg_ids.blade_dismember, before.blade_dismember, overkill::g_cfg.blade_dismember);
-    sync_b(g_cfg_ids.seamless_slowmo, before.seamless_slowmo, overkill::g_cfg.seamless_slowmo);
-    sync_b(g_cfg_ids.brutal_fistfights, before.brutal_fistfights, overkill::g_cfg.brutal_fistfights);
-    sync_b(g_cfg_ids.melee_training, before.melee_training, overkill::g_cfg.melee_training);
-    sync_b(g_cfg_ids.melee_facial_injuries, before.melee_facial_injuries, overkill::g_cfg.melee_facial_injuries);
-    sync_b(g_cfg_ids.melee_hitstop, before.melee_hitstop, overkill::g_cfg.melee_hitstop);
-    sync_b(g_cfg_ids.hitstop_strong_only, before.hitstop_strong_only, overkill::g_cfg.hitstop_strong_only);
-    sync_b(g_cfg_ids.kill_cam, before.kill_cam, overkill::g_cfg.kill_cam);
-    sync_b(g_cfg_ids.fatal_cuts, before.fatal_cuts, overkill::g_cfg.fatal_cuts);
-    sync_b(g_cfg_ids.dying_state, before.dying, overkill::g_cfg.dying);
-    sync_b(g_cfg_ids.blood_pools, before.blood_pools, overkill::g_cfg.blood_pools);
-    sync_b(g_cfg_ids.full_limbs, before.full_limbs, overkill::g_cfg.full_limbs);
-    sync_b(g_cfg_ids.post_mortem, before.post_mortem, overkill::g_cfg.post_mortem);
-    sync_b(g_cfg_ids.keep_corpses, before.keep_corpses, overkill::g_cfg.keep_corpses);
-    sync_b(g_cfg_ids.spare_companions, before.spare_companions, overkill::g_cfg.spare_companions);
-    sync_b(g_cfg_ids.spare_story, before.spare_story, overkill::g_cfg.spare_story);
-    sync_b(g_cfg_ids.logging, before.log, overkill::g_cfg.log);
-    sync_f(g_cfg_ids.dismember_chance, before.dismember_chance, overkill::g_cfg.dismember_chance, 0.0, 100.0);
-    sync_f(g_cfg_ids.damage_threshold_scale, before.damage_threshold_scale, overkill::g_cfg.damage_threshold_scale, 0.25, 3.0);
-    sync_f(g_cfg_ids.melee_start_scale, before.melee_start_scale, overkill::g_cfg.melee_start_scale, 0.0, 1.0);
-    sync_f(g_cfg_ids.melee_step_pct, before.melee_step_pct, overkill::g_cfg.melee_step_pct, 0.0, 100.0);
-    sync_f(g_cfg_ids.melee_max_pct, before.melee_max_pct, overkill::g_cfg.melee_max_pct, 1.0, 100.0);
-    sync_f(g_cfg_ids.melee_reset_ms, before.melee_reset_ms, overkill::g_cfg.melee_reset_ms, 500.0, 10000.0);
-    sync_f(g_cfg_ids.hitstop_duration_ms, before.hitstop_duration_ms, overkill::g_cfg.hitstop_duration_ms, 10.0, 150.0);
-    sync_f(g_cfg_ids.hitstop_scale_pct, before.hitstop_scale_pct, overkill::g_cfg.hitstop_scale_pct, 5.0, 90.0);
-    sync_f(g_cfg_ids.hitstop_cooldown_ms, before.hitstop_cooldown_ms, overkill::g_cfg.hitstop_cooldown_ms, 0.0, 2000.0);
-    sync_f(g_cfg_ids.hitstop_strong_threshold, before.hitstop_strong_threshold, overkill::g_cfg.hitstop_strong_threshold, 1.0, 100.0);
-    sync_f(g_cfg_ids.seamless_slowmo_chance, before.seamless_slowmo_chance, overkill::g_cfg.seamless_slowmo_chance, 0.0, 100.0);
-    sync_f(g_cfg_ids.kill_slowmo_speed, before.slowmo_speed, overkill::g_cfg.slowmo_speed, 0.05, 1.0);
-    sync_f(g_cfg_ids.slowmo_seconds, before.slowmo_seconds, overkill::g_cfg.slowmo_seconds, 0.10, 3.0);
-    sync_f(g_cfg_ids.slowmo_recover, before.slowmo_recover, overkill::g_cfg.slowmo_recover, 0.05, 2.0);
-    sync_f(g_cfg_ids.slowmo_cooldown, before.slowmo_cooldown, overkill::g_cfg.slowmo_cooldown, 0.0, 30.0);
-    sync_f(g_cfg_ids.corpse_seconds, before.corpse_seconds, overkill::g_cfg.corpse_seconds, 10.0, 900.0);
-    sync_f(g_cfg_ids.max_corpses, before.max_corpses, overkill::g_cfg.max_corpses, 1.0, 32.0);
-    sync_f(g_cfg_ids.explosion_radius, before.explosion_radius, overkill::g_cfg.explosion_radius, 1.0, 50.0);
-    sync_f(g_cfg_ids.bleed_out_seconds, before.bleed_seconds, overkill::g_cfg.bleed_seconds, 2.0, 120.0);
-    sync_f(g_cfg_ids.killcam_range, before.killcam_range, overkill::g_cfg.killcam_range, 10.0, 500.0);
+    sync_b(g_cfg_ids.enabled, "Enabled", before.enabled, overkill::g_cfg.enabled);
+    sync_b(g_cfg_ids.dismemberment, "Dismemberment", before.dismemberment, overkill::g_cfg.dismemberment);
+    sync_b(g_cfg_ids.melee_dismember, "MeleeDismember", before.melee_dismember, overkill::g_cfg.melee_dismember);
+    sync_b(g_cfg_ids.blade_dismember, "BladeDismember", before.blade_dismember, overkill::g_cfg.blade_dismember);
+    sync_b(g_cfg_ids.seamless_slowmo, "SeamlessSlowMo", before.seamless_slowmo, overkill::g_cfg.seamless_slowmo);
+    sync_b(g_cfg_ids.brutal_fistfights, "BrutalFistfights", before.brutal_fistfights, overkill::g_cfg.brutal_fistfights);
+    sync_b(g_cfg_ids.melee_training, "MeleeTraining", before.melee_training, overkill::g_cfg.melee_training);
+    sync_b(g_cfg_ids.melee_facial_injuries, "MeleeFacialInjuries", before.melee_facial_injuries, overkill::g_cfg.melee_facial_injuries);
+    sync_b(g_cfg_ids.melee_hitstop, "MeleeHitstop", before.melee_hitstop, overkill::g_cfg.melee_hitstop);
+    sync_b(g_cfg_ids.hitstop_strong_only, "HitstopStrongOnly", before.hitstop_strong_only, overkill::g_cfg.hitstop_strong_only);
+    sync_b(g_cfg_ids.kill_cam, "KillCam", before.kill_cam, overkill::g_cfg.kill_cam);
+    sync_b(g_cfg_ids.fatal_cuts, "FatalCuts", before.fatal_cuts, overkill::g_cfg.fatal_cuts);
+    sync_b(g_cfg_ids.dying_state, "DyingState", before.dying, overkill::g_cfg.dying);
+    sync_b(g_cfg_ids.blood_pools, "BloodPools", before.blood_pools, overkill::g_cfg.blood_pools);
+    sync_b(g_cfg_ids.full_limbs, "FullLimbs", before.full_limbs, overkill::g_cfg.full_limbs);
+    sync_b(g_cfg_ids.post_mortem, "PostMortem", before.post_mortem, overkill::g_cfg.post_mortem);
+    sync_b(g_cfg_ids.keep_corpses, "KeepCorpses", before.keep_corpses, overkill::g_cfg.keep_corpses);
+    sync_b(g_cfg_ids.spare_companions, "SpareCompanions", before.spare_companions, overkill::g_cfg.spare_companions);
+    sync_b(g_cfg_ids.spare_story, "SpareStoryCharacters", before.spare_story, overkill::g_cfg.spare_story);
+    sync_b(g_cfg_ids.logging, "Logging", before.log, overkill::g_cfg.log);
+    sync_f(g_cfg_ids.dismember_chance, "DismemberChance", before.dismember_chance, overkill::g_cfg.dismember_chance, 0.0, 100.0);
+    sync_f(g_cfg_ids.damage_threshold_scale, "DamageThresholdScale", before.damage_threshold_scale, overkill::g_cfg.damage_threshold_scale, 0.25, 3.0);
+    sync_f(g_cfg_ids.melee_start_scale, "MeleeStartScale", before.melee_start_scale, overkill::g_cfg.melee_start_scale, 0.0, 1.0);
+    sync_f(g_cfg_ids.melee_step_pct, "MeleeStepPct", before.melee_step_pct, overkill::g_cfg.melee_step_pct, 0.0, 100.0);
+    sync_f(g_cfg_ids.melee_max_pct, "MeleeMaxPct", before.melee_max_pct, overkill::g_cfg.melee_max_pct, 1.0, 100.0);
+    sync_f(g_cfg_ids.melee_reset_ms, "MeleeResetMs", before.melee_reset_ms, overkill::g_cfg.melee_reset_ms, 500.0, 10000.0);
+    sync_f(g_cfg_ids.hitstop_duration_ms, "HitstopDurationMs", before.hitstop_duration_ms, overkill::g_cfg.hitstop_duration_ms, 10.0, 150.0);
+    sync_f(g_cfg_ids.hitstop_scale_pct, "HitstopScalePct", before.hitstop_scale_pct, overkill::g_cfg.hitstop_scale_pct, 5.0, 90.0);
+    sync_f(g_cfg_ids.hitstop_cooldown_ms, "HitstopCooldownMs", before.hitstop_cooldown_ms, overkill::g_cfg.hitstop_cooldown_ms, 0.0, 2000.0);
+    sync_f(g_cfg_ids.hitstop_strong_threshold, "HitstopStrongThreshold", before.hitstop_strong_threshold, overkill::g_cfg.hitstop_strong_threshold, 1.0, 100.0);
+    sync_f(g_cfg_ids.seamless_slowmo_chance, "SeamlessSlowMoChance", before.seamless_slowmo_chance, overkill::g_cfg.seamless_slowmo_chance, 0.0, 100.0);
+    sync_f(g_cfg_ids.kill_slowmo_speed, "KillSlowMoSpeed", before.slowmo_speed, overkill::g_cfg.slowmo_speed, 0.05, 1.0);
+    sync_f(g_cfg_ids.slowmo_seconds, "KillSlowMoSeconds", before.slowmo_seconds, overkill::g_cfg.slowmo_seconds, 0.10, 3.0);
+    sync_f(g_cfg_ids.slowmo_recover, "KillSlowMoRecover", before.slowmo_recover, overkill::g_cfg.slowmo_recover, 0.05, 2.0);
+    sync_f(g_cfg_ids.slowmo_cooldown, "KillSlowMoCooldown", before.slowmo_cooldown, overkill::g_cfg.slowmo_cooldown, 0.0, 30.0);
+    sync_f(g_cfg_ids.corpse_seconds, "CorpseSeconds", before.corpse_seconds, overkill::g_cfg.corpse_seconds, 10.0, 900.0);
+    sync_f(g_cfg_ids.max_corpses, "MaxCorpses", before.max_corpses, overkill::g_cfg.max_corpses, 1.0, 32.0);
+    sync_f(g_cfg_ids.explosion_radius, "ExplosionRadius", before.explosion_radius, overkill::g_cfg.explosion_radius, 1.0, 50.0);
+    sync_f(g_cfg_ids.bleed_out_seconds, "BleedOutSeconds", before.bleed_seconds, overkill::g_cfg.bleed_seconds, 2.0, 120.0);
+    sync_f(g_cfg_ids.killcam_range, "KillCamRange", before.killcam_range, overkill::g_cfg.killcam_range, 10.0, 2000.0);
+    g_sync.flush();
 }
 
 void register_host_config(const pv::Host* host)
@@ -341,46 +424,46 @@ void register_host_config(const pv::Host* host)
                      double lo, double hi, double step, uintptr_t slot) {
         return host->config.register_float(ctx, tv(key), tv(label), tv(desc), def, lo, hi, step, on_float_change, slot);
     };
-    g_cfg_ids.enabled = reg_b("enabled", "Enable Brutal Overkill", "Master switch for dismemberment, slow-mo, and fistfights.", ini_bool("Enabled", true), 0);
-    g_cfg_ids.dismemberment = reg_b("dismemberment", "Enable dismemberment", "Turn off to disable limb/explosion dismemberment while keeping Brutal Fistfights and slow-mo.", ini_bool("Dismemberment", true), 19);
-    g_cfg_ids.melee_dismember = reg_b("melee_dismember", "Blunt / pistol-whip dismemberment", "Off stops pistol-whips and punches from blowing off heads.", ini_bool("MeleeDismember", false), 10);
-    g_cfg_ids.blade_dismember = reg_b("blade_dismember", "Blade dismemberment", "Allow knives and bladed weapons to sever limbs.", ini_bool("BladeDismember", true), 11);
-    g_cfg_ids.dismember_chance = reg_f("dismember_chance", "Dismemberment chance (%)", "Chance for qualifying hits to sever a limb (0-100%).", ini_float("DismemberChance", 100.0, 0.0, 100.0), 0.0, 100.0, 5.0, 4);
-    g_cfg_ids.damage_threshold_scale = reg_f("damage_threshold_scale", "Damage threshold scale", "Higher = heavier hits needed to sever (0.25x-3.0x).", ini_float("DamageThresholdScale", 1.0, 0.25, 3.0), 0.25, 3.0, 0.05, 5);
-    g_cfg_ids.brutal_fistfights = reg_b("brutal_fistfights", "Brutal fistfights", "Punches start lighter and ramp up so fistfights last longer.", ini_bool("BrutalFistfights", true), 13);
-    g_cfg_ids.melee_training = reg_b("melee_training", "Fistfight training mode", "Sparring mode: heavily reduces melee damage for you and NPCs.", ini_bool("MeleeTraining", false), 15);
-    g_cfg_ids.melee_facial_injuries = reg_b("melee_facial_injuries", "Progressive facial injuries", "Stack bruising and head blood decals as fistfights go on.", ini_bool("MeleeFacialInjuries", true), 16);
-    g_cfg_ids.melee_start_scale = reg_f("melee_start_scale", "Fistfight starting damage", "Initial melee damage fraction before combo ramp (0.0-1.0).", ini_float("MeleeStartScale", 0.25, 0.0, 1.0), 0.0, 1.0, 0.05, 6);
-    g_cfg_ids.melee_step_pct = reg_f("melee_step_pct", "Fistfight ramp step (%)", "Damage percentage added per landed melee strike (0-100%).", ini_float("MeleeStepPct", 5.0, 0.0, 100.0), 0.0, 100.0, 1.0, 7);
-    g_cfg_ids.melee_max_pct = reg_f("melee_max_pct", "Fistfight damage cap (%)", "Maximum melee damage percentage at full ramp (1-100%).", ini_float("MeleeMaxPct", 100.0, 1.0, 100.0), 1.0, 100.0, 5.0, 8);
-    g_cfg_ids.melee_reset_ms = reg_f("melee_reset_ms", "Fistfight combo reset (ms)", "Pause without hits before combo ramp resets (500-10000 ms).", ini_float("MeleeResetMs", 3500.0, 500.0, 10000.0), 500.0, 10000.0, 250.0, 9);
-    g_cfg_ids.melee_hitstop = reg_b("melee_hitstop", "Melee impact hit-stop", "Brief slow-mo punch impact without losing control.", ini_bool("MeleeHitstop", true), 14);
-    g_cfg_ids.hitstop_duration_ms = reg_f("hitstop_duration_ms", "Hit-stop duration (ms)", "Hold length before brief ease-out (10-150 ms).", ini_float("HitstopDurationMs", 30.0, 10.0, 150.0), 10.0, 150.0, 5.0, 10);
-    g_cfg_ids.hitstop_scale_pct = reg_f("hitstop_scale_pct", "Hit-stop speed (%)", "Simulation speed during melee hit-stop (5-90%).", ini_float("HitstopScalePct", 25.0, 5.0, 90.0), 5.0, 90.0, 5.0, 11);
-    g_cfg_ids.hitstop_cooldown_ms = reg_f("hitstop_cooldown_ms", "Hit-stop cooldown (ms)", "Minimum time between melee hit-stop pulses (0-2000 ms).", ini_float("HitstopCooldownMs", 400.0, 0.0, 2000.0), 0.0, 2000.0, 25.0, 12);
-    g_cfg_ids.hitstop_strong_only = reg_b("hitstop_strong_only", "Hit-stop strong hits only", "Trigger hit-stop only when raw melee hit meets threshold.", ini_bool("HitstopStrongOnly", true), 17);
-    g_cfg_ids.hitstop_strong_threshold = reg_f("hitstop_strong_threshold", "Strong hit threshold", "Minimum pre-refund melee damage for strong hit-stop (1-100).", ini_float("HitstopStrongThreshold", 20.0, 1.0, 100.0), 1.0, 100.0, 5.0, 13);
-    g_cfg_ids.seamless_slowmo = reg_b("seamless_slowmo", "Seamless kill slow-mo", "Smooth slow-mo on kills without moving the camera (Kill Cam off).", ini_bool("SeamlessSlowMo", true), 12);
-    g_cfg_ids.seamless_slowmo_chance = reg_f("seamless_slowmo_chance", "Seamless slow-mo chance (%)", "Chance for eligible kills to trigger seamless slow-mo (0-100%).", ini_float("SeamlessSlowMoChance", 45.0, 0.0, 100.0), 0.0, 100.0, 5.0, 14);
-    g_cfg_ids.kill_cam = reg_b("kill_cam", "Kill Cam", "Cinematic slow-mo camera on qualifying kills.", ini_bool("KillCam", false), 1);
-    g_cfg_ids.kill_slowmo_speed = reg_f("kill_slowmo_speed", "Slow-mo speed", "Time scale during kill slow motion (0.05-1.0).", ini_float("KillSlowMoSpeed", 0.25, 0.05, 1.0), 0.05, 1.0, 0.05, 3);
-    g_cfg_ids.slowmo_seconds = reg_f("slowmo_seconds", "Slow-mo duration (s)", "Seconds held in kill slow-mo before easing back (0.1-3.0 s).", ini_float("KillSlowMoSeconds", 0.65, 0.10, 3.0), 0.10, 3.0, 0.05, 15);
-    g_cfg_ids.slowmo_recover = reg_f("slowmo_recover", "Slow-mo recovery (s)", "Seconds to ease smoothly back to normal speed (0.05-2.0 s).", ini_float("KillSlowMoRecover", 0.25, 0.05, 2.0), 0.05, 2.0, 0.05, 16);
-    g_cfg_ids.slowmo_cooldown = reg_f("slowmo_cooldown", "Slow-mo cooldown (s)", "Delay after recovery before another kill slow-mo (0-30 s).", ini_float("KillSlowMoCooldown", 2.0, 0.0, 30.0), 0.0, 30.0, 0.25, 17);
-    g_cfg_ids.fatal_cuts = reg_b("fatal_cuts", "Fatal cuts", "Losing a head kills instantly; losing a limb causes bleed-out.", ini_bool("FatalCuts", true), 2);
-    g_cfg_ids.dying_state = reg_b("dying_state", "Injured dying state", "Maimed peds crawl and writhe instead of going limp.", ini_bool("DyingState", true), 3);
-    g_cfg_ids.blood_pools = reg_b("blood_pools", "Blood pools", "Spawn blood pools under maimed, bleeding, and beaten peds.", ini_bool("BloodPools", true), 4);
-    g_cfg_ids.full_limbs = reg_b("full_limbs", "Full limb bullet cuts", "Allow gunshots to sever entire hit limbs.", ini_bool("FullLimbs", true), 5);
-    g_cfg_ids.post_mortem = reg_b("post_mortem", "Post-mortem cuts", "Allow dismembering bodies after death.", ini_bool("PostMortem", true), 6);
-    g_cfg_ids.keep_corpses = reg_b("keep_corpses", "Keep ambient corpses", "Retain nearby ambient corpses longer before engine cleanup.", ini_bool("KeepCorpses", false), 18);
-    g_cfg_ids.corpse_seconds = reg_f("corpse_seconds", "Corpse retention (s)", "Seconds to retain ambient corpses within 80 m (10-900 s).", ini_float("CorpseSeconds", 180.0, 10.0, 900.0), 10.0, 900.0, 15.0, 18);
-    g_cfg_ids.max_corpses = reg_f("max_corpses", "Max retained corpses", "Maximum ambient corpses retained at once (1-32).", ini_float("MaxCorpses", 24.0, 1.0, 32.0), 1.0, 32.0, 1.0, 19);
-    g_cfg_ids.spare_companions = reg_b("spare_companions", "Spare companions", "Protect Lucia, Jason, and group members.", ini_bool("SpareCompanions", true), 7);
-    g_cfg_ids.spare_story = reg_b("spare_story", "Spare story characters", "Protect persistent story characters.", ini_bool("SpareStoryCharacters", true), 8);
-    g_cfg_ids.explosion_radius = reg_f("explosion_radius", "Explosion radius (m)", "Max distance in metres for explosion dismemberment.", ini_float("ExplosionRadius", 8.0, 1.0, 50.0), 1.0, 50.0, 0.5, 0);
-    g_cfg_ids.bleed_out_seconds = reg_f("bleed_out_seconds", "Bleed-out duration (s)", "Seconds a maimed ped takes to bleed out.", ini_float("BleedOutSeconds", 15.0, 2.0, 120.0), 2.0, 120.0, 1.0, 1);
-    g_cfg_ids.killcam_range = reg_f("killcam_range", "Slow-mo / Kill Cam range (m)", "Max distance for driving, explosion, and bleed-out slow-mo.", ini_float("KillCamRange", 60.0, 10.0, 500.0), 10.0, 500.0, 5.0, 2);
-    g_cfg_ids.logging = reg_b("logging", "Verbose logging", "Log cuts, slow-mo, and bleed-outs to the mod log.", ini_bool("Logging", false), 9);
+    g_cfg_ids.enabled = reg_b("enabled", "Enable Brutal Overkill", "Master switch for dismemberment, slow-mo, and fistfights.", true, 0);
+    g_cfg_ids.dismemberment = reg_b("dismemberment", "Enable dismemberment", "Turn off to disable limb/explosion dismemberment while keeping Brutal Fistfights and slow-mo.", true, 19);
+    g_cfg_ids.melee_dismember = reg_b("melee_dismember", "Blunt / pistol-whip dismemberment", "Off stops pistol-whips and punches from blowing off heads.", false, 10);
+    g_cfg_ids.blade_dismember = reg_b("blade_dismember", "Blade dismemberment", "Allow knives and bladed weapons to sever limbs.", true, 11);
+    g_cfg_ids.dismember_chance = reg_f("dismember_chance", "Dismemberment chance (%)", "Chance for qualifying hits to sever a limb (0-100%).", 100.0, 0.0, 100.0, 5.0, 4);
+    g_cfg_ids.damage_threshold_scale = reg_f("damage_threshold_scale", "Damage threshold scale", "Higher = heavier hits needed to sever (0.25x-3.0x).", 1.0, 0.25, 3.0, 0.05, 5);
+    g_cfg_ids.brutal_fistfights = reg_b("brutal_fistfights", "Brutal fistfights", "Punches start lighter and ramp up so fistfights last longer.", true, 13);
+    g_cfg_ids.melee_training = reg_b("melee_training", "Fistfight training mode", "Sparring mode: heavily reduces melee damage for you and NPCs.", false, 15);
+    g_cfg_ids.melee_facial_injuries = reg_b("melee_facial_injuries", "Progressive facial injuries", "Stack bruising and head blood decals as fistfights go on.", true, 16);
+    g_cfg_ids.melee_start_scale = reg_f("melee_start_scale", "Fistfight starting damage", "Initial melee damage fraction before combo ramp (0.0-1.0).", 0.25, 0.0, 1.0, 0.05, 6);
+    g_cfg_ids.melee_step_pct = reg_f("melee_step_pct", "Fistfight ramp step (%)", "Damage percentage added per landed melee strike (0-100%).", 5.0, 0.0, 100.0, 1.0, 7);
+    g_cfg_ids.melee_max_pct = reg_f("melee_max_pct", "Fistfight damage cap (%)", "Maximum melee damage percentage at full ramp (1-100%).", 100.0, 1.0, 100.0, 5.0, 8);
+    g_cfg_ids.melee_reset_ms = reg_f("melee_reset_ms", "Fistfight combo reset (ms)", "Pause without hits before combo ramp resets (500-10000 ms).", 3500.0, 500.0, 10000.0, 250.0, 9);
+    g_cfg_ids.melee_hitstop = reg_b("melee_hitstop", "Melee impact hit-stop", "Brief slow-mo punch impact without losing control.", true, 14);
+    g_cfg_ids.hitstop_duration_ms = reg_f("hitstop_duration_ms", "Hit-stop duration (ms)", "Hold length before brief ease-out (10-150 ms).", 30.0, 10.0, 150.0, 5.0, 10);
+    g_cfg_ids.hitstop_scale_pct = reg_f("hitstop_scale_pct", "Hit-stop speed (%)", "Simulation speed during melee hit-stop (5-90%).", 25.0, 5.0, 90.0, 5.0, 11);
+    g_cfg_ids.hitstop_cooldown_ms = reg_f("hitstop_cooldown_ms", "Hit-stop cooldown (ms)", "Minimum time between melee hit-stop pulses (0-2000 ms).", 400.0, 0.0, 2000.0, 25.0, 12);
+    g_cfg_ids.hitstop_strong_only = reg_b("hitstop_strong_only", "Hit-stop strong hits only", "Trigger hit-stop only when raw melee hit meets threshold.", true, 17);
+    g_cfg_ids.hitstop_strong_threshold = reg_f("hitstop_strong_threshold", "Strong hit threshold", "Minimum pre-refund melee damage for strong hit-stop (1-100).", 20.0, 1.0, 100.0, 5.0, 13);
+    g_cfg_ids.seamless_slowmo = reg_b("seamless_slowmo", "Seamless kill slow-mo", "Smooth slow-mo on kills without moving the camera (Kill Cam off).", true, 12);
+    g_cfg_ids.seamless_slowmo_chance = reg_f("seamless_slowmo_chance", "Seamless slow-mo chance (%)", "Chance for eligible kills to trigger seamless slow-mo (0-100%).", 45.0, 0.0, 100.0, 5.0, 14);
+    g_cfg_ids.kill_cam = reg_b("kill_cam", "Kill Cam", "Cinematic slow-mo camera on qualifying kills.", false, 1);
+    g_cfg_ids.kill_slowmo_speed = reg_f("kill_slowmo_speed", "Slow-mo speed", "Time scale during kill slow motion (0.05-1.0).", 0.25, 0.05, 1.0, 0.05, 3);
+    g_cfg_ids.slowmo_seconds = reg_f("slowmo_seconds", "Slow-mo duration (s)", "Seconds held in kill slow-mo before easing back (0.1-3.0 s).", 0.65, 0.10, 3.0, 0.05, 15);
+    g_cfg_ids.slowmo_recover = reg_f("slowmo_recover", "Slow-mo recovery (s)", "Seconds to ease smoothly back to normal speed (0.05-2.0 s).", 0.25, 0.05, 2.0, 0.05, 16);
+    g_cfg_ids.slowmo_cooldown = reg_f("slowmo_cooldown", "Slow-mo cooldown (s)", "Delay after recovery before another kill slow-mo (0-30 s).", 2.0, 0.0, 30.0, 0.25, 17);
+    g_cfg_ids.fatal_cuts = reg_b("fatal_cuts", "Fatal cuts", "Losing a head kills instantly; losing a limb causes bleed-out.", true, 2);
+    g_cfg_ids.dying_state = reg_b("dying_state", "Injured dying state", "Maimed peds crawl and writhe instead of going limp.", true, 3);
+    g_cfg_ids.blood_pools = reg_b("blood_pools", "Blood pools", "Spawn blood pools under maimed, bleeding, and beaten peds.", true, 4);
+    g_cfg_ids.full_limbs = reg_b("full_limbs", "Full limb bullet cuts", "Allow gunshots to sever entire hit limbs.", true, 5);
+    g_cfg_ids.post_mortem = reg_b("post_mortem", "Post-mortem cuts", "Allow dismembering bodies after death.", true, 6);
+    g_cfg_ids.keep_corpses = reg_b("keep_corpses", "Keep ambient corpses", "Retain nearby ambient corpses longer before engine cleanup.", false, 18);
+    g_cfg_ids.corpse_seconds = reg_f("corpse_seconds", "Corpse retention (s)", "Seconds to retain ambient corpses within 80 m (10-900 s).", 180.0, 10.0, 900.0, 15.0, 18);
+    g_cfg_ids.max_corpses = reg_f("max_corpses", "Max retained corpses", "Maximum ambient corpses retained at once (1-32).", 24.0, 1.0, 32.0, 1.0, 19);
+    g_cfg_ids.spare_companions = reg_b("spare_companions", "Spare companions", "Protect Lucia, Jason, and group members.", true, 7);
+    g_cfg_ids.spare_story = reg_b("spare_story", "Spare story characters", "Protect persistent story characters.", true, 8);
+    g_cfg_ids.explosion_radius = reg_f("explosion_radius", "Explosion radius (m)", "Max distance in metres for explosion dismemberment.", 8.0, 1.0, 50.0, 0.5, 0);
+    g_cfg_ids.bleed_out_seconds = reg_f("bleed_out_seconds", "Bleed-out duration (s)", "Seconds a maimed ped takes to bleed out.", 15.0, 2.0, 120.0, 1.0, 1);
+    g_cfg_ids.killcam_range = reg_f("killcam_range", "Slow-mo / Kill Cam range (m)", "Max distance for driving, explosion, and bleed-out slow-mo.", 60.0, 10.0, 2000.0, 5.0, 2);
+    g_cfg_ids.logging = reg_b("logging", "Verbose logging", "Log cuts, slow-mo, and bleed-outs to the mod log.", false, 9);
 }
 
 // Once the player is in the world: the first time Overkill may call the game.
@@ -408,7 +491,7 @@ extern "C" VISE_PLUGIN_EXPORT bool pengvin_mod_entry(const pv::Host* host, Callb
     pv::host = host;
     init_ini_path(host);
     register_host_config(host);
-    overkill::g_host_settings = apply_host_config; // PengVIn's settings win over overkill.ini's on startup
+    overkill::g_host_settings = reconcile_host_config; // 3-way merge between PengVIn settings and overkill.ini on startup
     overkill::g_sync_host_settings = push_host_config; // VISE menu / preset edits sync back to PengVIn's settings
     g_vise.size = sizeof g_vise;
     g_vise.abi_major = VISE_ABI_MAJOR;

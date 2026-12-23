@@ -77,7 +77,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.1.5 (Brutal Overkill, based on Overkill 1.3.0)";
+inline constexpr const char* kVersion = "1.1.6 (Brutal Overkill, based on Overkill 1.3.0)";
 
 namespace {
 
@@ -2219,7 +2219,7 @@ void read_config()
     g_cfg.spare_companions = read_bool("SpareCompanions", true);
     g_cfg.spare_story = read_bool("SpareStoryCharacters", true);
     g_cfg.dying_level = int(read_float("DyingInjuryLevel", 5.f, 0.f, 6.f));
-    g_cfg.slowmo_speed = read_float("KillSlowMoSpeed", .25f, .05f, .9f);
+    g_cfg.slowmo_speed = read_float("KillSlowMoSpeed", .25f, .05f, 1.f);
     g_cfg.slowmo_seconds = read_float("KillSlowMoSeconds", .65f, .1f, 3.f);
     g_cfg.slowmo_recover = read_float("KillSlowMoRecover", .25f, .05f, 2.f);
     g_cfg.slowmo_cooldown = read_float("KillSlowMoCooldown", 2.0f, 0.f, 30.f);
@@ -2282,12 +2282,13 @@ uint64_t ini_stamp() { return os::file_stamp(g_ini); }
 uint64_t g_ini_seen = 0;   // the stamp after Overkill last read or wrote it
 bool g_ini_pending = false; // edited by hand, not applied yet (IniChanges=Ask)
 // Called by a host when the user edits a setting in its native Mod Settings UI so overkill.ini stays in sync
-// without triggering a false hand-edit prompt.
-inline void host_wrote_ini(const char* key, const char* value)
+// without triggering a false hand-edit prompt. Returns true when overkill.ini was updated.
+inline bool host_wrote_ini(const char* key, const char* value)
 {
-    if (!g_ini[0] || !key || !value) return;
+    if (!g_ini[0] || !key || !value) return false;
     os::ini_write("overkill", key, value, g_ini);
     if (!g_ini_pending) g_ini_seen = ini_stamp();
+    return true;
 }
 // Every setting as ini key and text, through w(key, value).
 template <class W> void emit_config(W&& w)
