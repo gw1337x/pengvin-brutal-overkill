@@ -77,7 +77,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.1.4 (Brutal Overkill, based on Overkill 1.3.0)";
+inline constexpr const char* kVersion = "1.1.5 (Brutal Overkill, based on Overkill 1.3.0)";
 
 namespace {
 
@@ -2182,14 +2182,30 @@ void read_tuning()
 }
 void read_config()
 {
-    g_cfg.enabled = read_bool("Enabled", true);
-    g_cfg.dismemberment = read_bool("Dismemberment", true);
-    g_cfg.melee_dismember = read_bool("MeleeDismember", false);
-    g_cfg.blade_dismember = read_bool("BladeDismember", true);
-    g_cfg.dismember_chance = read_float("DismemberChance", 100.f, 0.f, 100.f);
-    g_cfg.damage_threshold_scale = read_float("DamageThresholdScale", 1.f, 0.25f, 3.f);
-    g_cfg.brutal_fistfights = read_bool("BrutalFistfights", true);
-    g_cfg.seamless_slowmo = read_bool("SeamlessSlowMo", true);
+    g_cfg.enabled = read_bool("Enabled", g_cfg.enabled);
+    g_cfg.dismemberment = read_bool("Dismemberment", g_cfg.dismemberment);
+    g_cfg.melee_dismember = read_bool("MeleeDismember", g_cfg.melee_dismember);
+    g_cfg.blade_dismember = read_bool("BladeDismember", g_cfg.blade_dismember);
+    g_cfg.dismember_chance = read_float("DismemberChance", g_cfg.dismember_chance, 0.f, 100.f);
+    g_cfg.damage_threshold_scale = read_float("DamageThresholdScale", g_cfg.damage_threshold_scale, 0.25f, 3.f);
+    g_cfg.brutal_fistfights = read_bool("BrutalFistfights", g_cfg.brutal_fistfights);
+    g_cfg.melee_training = read_bool("MeleeTraining", g_cfg.melee_training);
+    g_cfg.melee_facial_injuries = read_bool("MeleeFacialInjuries", g_cfg.melee_facial_injuries);
+    g_cfg.melee_start_scale = read_float("MeleeStartScale", g_cfg.melee_start_scale, 0.f, 1.f);
+    g_cfg.melee_step_pct = read_float("MeleeStepPct", g_cfg.melee_step_pct, 0.f, 100.f);
+    g_cfg.melee_max_pct = read_float("MeleeMaxPct", g_cfg.melee_max_pct, 1.f, 100.f);
+    g_cfg.melee_reset_ms = read_float("MeleeResetMs", g_cfg.melee_reset_ms, 500.f, 10000.f);
+    g_cfg.melee_hitstop = read_bool("MeleeHitstop", g_cfg.melee_hitstop);
+    g_cfg.hitstop_duration_ms = read_float("HitstopDurationMs", g_cfg.hitstop_duration_ms, 10.f, 150.f);
+    g_cfg.hitstop_scale_pct = read_float("HitstopScalePct", g_cfg.hitstop_scale_pct, 5.f, 90.f);
+    g_cfg.hitstop_cooldown_ms = read_float("HitstopCooldownMs", g_cfg.hitstop_cooldown_ms, 0.f, 2000.f);
+    g_cfg.hitstop_strong_only = read_bool("HitstopStrongOnly", g_cfg.hitstop_strong_only);
+    g_cfg.hitstop_strong_threshold = read_float("HitstopStrongThreshold", g_cfg.hitstop_strong_threshold, 1.f, 100.f);
+    g_cfg.seamless_slowmo = read_bool("SeamlessSlowMo", g_cfg.seamless_slowmo);
+    g_cfg.seamless_slowmo_chance = read_float("SeamlessSlowMoChance", g_cfg.seamless_slowmo_chance, 0.f, 100.f);
+    g_cfg.keep_corpses = read_bool("KeepCorpses", g_cfg.keep_corpses);
+    g_cfg.corpse_seconds = read_float("CorpseSeconds", g_cfg.corpse_seconds, 10.f, 900.f);
+    g_cfg.max_corpses = read_float("MaxCorpses", g_cfg.max_corpses, 1.f, 32.f);
     g_cfg.share = read_float("HealthShare", .5f, .05f, 1.f);
     g_cfg.explosion_radius = read_float("ExplosionRadius", 8.f, 1.f, 50.f);
     g_cfg.burst_radius = read_float("DirectBlastRadius", 3.f, 0.f, 50.f);
@@ -2255,16 +2271,24 @@ void read_config()
         for (int a = 0; a < 3; ++a) if (os::same_text(v, kIniChangesKeys[a])) g_cfg.ini_changes = a;
     }
 }
-// A host with its own settings page puts its values back over overkill.ini's on startup, and receives updates
-// whenever the user changes a shared setting through the VISE menu, presets, or live overkill.ini edits.
+// A host with its own settings page puts its values back over overkill.ini's on startup, and receives only
+// changed keys whenever the user edits settings via the VISE menu, presets, or live overkill.ini reloads.
 void (*g_host_settings)() = nullptr;
-void (*g_sync_host_settings)() = nullptr;
+void (*g_sync_host_settings)(const Config&) = nullptr;
 void apply_host_settings() { if (g_host_settings) g_host_settings(); }
-void sync_host_settings() { if (g_sync_host_settings) g_sync_host_settings(); }
+void sync_host_settings(const Config& before) { if (g_sync_host_settings) g_sync_host_settings(before); }
 // overkill.ini's last write time, to tell hand edits from Overkill's own saves
 uint64_t ini_stamp() { return os::file_stamp(g_ini); }
 uint64_t g_ini_seen = 0;   // the stamp after Overkill last read or wrote it
 bool g_ini_pending = false; // edited by hand, not applied yet (IniChanges=Ask)
+// Called by a host when the user edits a setting in its native Mod Settings UI so overkill.ini stays in sync
+// without triggering a false hand-edit prompt.
+inline void host_wrote_ini(const char* key, const char* value)
+{
+    if (!g_ini[0] || !key || !value) return;
+    os::ini_write("overkill", key, value, g_ini);
+    if (!g_ini_pending) g_ini_seen = ini_stamp();
+}
 // Every setting as ini key and text, through w(key, value).
 template <class W> void emit_config(W&& w)
 {
@@ -2276,7 +2300,23 @@ template <class W> void emit_config(W&& w)
     f("DismemberChance", g_cfg.dismember_chance);
     f("DamageThresholdScale", g_cfg.damage_threshold_scale);
     w("BrutalFistfights", g_cfg.brutal_fistfights ? "true" : "false");
+    w("MeleeTraining", g_cfg.melee_training ? "true" : "false");
+    w("MeleeFacialInjuries", g_cfg.melee_facial_injuries ? "true" : "false");
+    f("MeleeStartScale", g_cfg.melee_start_scale);
+    f("MeleeStepPct", g_cfg.melee_step_pct);
+    f("MeleeMaxPct", g_cfg.melee_max_pct);
+    f("MeleeResetMs", g_cfg.melee_reset_ms);
+    w("MeleeHitstop", g_cfg.melee_hitstop ? "true" : "false");
+    f("HitstopDurationMs", g_cfg.hitstop_duration_ms);
+    f("HitstopScalePct", g_cfg.hitstop_scale_pct);
+    f("HitstopCooldownMs", g_cfg.hitstop_cooldown_ms);
+    w("HitstopStrongOnly", g_cfg.hitstop_strong_only ? "true" : "false");
+    f("HitstopStrongThreshold", g_cfg.hitstop_strong_threshold);
     w("SeamlessSlowMo", g_cfg.seamless_slowmo ? "true" : "false");
+    f("SeamlessSlowMoChance", g_cfg.seamless_slowmo_chance);
+    w("KeepCorpses", g_cfg.keep_corpses ? "true" : "false");
+    f("CorpseSeconds", g_cfg.corpse_seconds);
+    f("MaxCorpses", g_cfg.max_corpses);
     f("ExplosionRadius", g_cfg.explosion_radius);
     f("DirectBlastRadius", g_cfg.burst_radius);
     w("FatalCuts", g_cfg.fatal_cuts ? "true" : "false");
@@ -2351,8 +2391,9 @@ void save_changed(const ConfigText& before)
 // Re-read overkill.ini after a hand edit: everything applies at once, as a script reload would.
 void apply_ini_edit()
 {
+    const Config before = g_cfg;
     read_config();
-    sync_host_settings();
+    sync_host_settings(before);
     g_ini_seen = ini_stamp();
     g_ini_pending = false;
     if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: applied the edits to overkill.ini");
@@ -2385,6 +2426,7 @@ void save_preset(int slot)
 bool load_preset(int slot)
 {
     if (!preset_saved(slot)) return false;
+    const Config before = g_cfg;
     char sec[16];
     std::snprintf(sec, sizeof sec, "preset%d", slot + 1);
     const bool log = g_cfg.log;
@@ -2393,7 +2435,7 @@ bool load_preset(int slot)
     g_section = "overkill";
     g_cfg.log = log;
     save_config(); // the loaded preset becomes the live settings
-    sync_host_settings();
+    sync_host_settings(before);
     g_ini_pending = false;
     return true;
 }
@@ -2500,7 +2542,8 @@ const MenuApi* resolve(bool force = false)
 {
     auto get = reinterpret_cast<const MenuApi*(VISE_CALL*)()>(os::menu_getter(force));
     const MenuApi* a = get ? get() : nullptr;
-    return a && a->major == 1 && a->submenu && a->toggle && a->action && a->remove_item && a->set_toggle ? a : nullptr;
+    return a && a->size >= offsetof(MenuApi, is_open) && a->major == 1 && a->submenu && a->toggle && a->action &&
+           a->remove_item && a->set_toggle ? a : nullptr;
 }
 bool* flag(int row)
 {
@@ -2543,7 +2586,7 @@ std::array<std::string, Count> labels()
         l[BladeDismember] = "Blade dismemberment";
         std::snprintf(b, sizeof b, "Dismemberment chance: %.0f%% (press to change)", g_cfg.dismember_chance);
         l[DismemberChance] = b;
-        std::snprintf(b, sizeof b, "Damage threshold scale: %.2gx (press to change)", g_cfg.damage_threshold_scale);
+        std::snprintf(b, sizeof b, "Damage threshold scale: %.3gx (press to change)", g_cfg.damage_threshold_scale);
         l[ThresholdScale] = b;
     }
     l[BrutalFistfights] = "Brutal fistfights";
@@ -2801,6 +2844,7 @@ void tick()
         if (row == PresetSlot) { sel_preset = (sel_preset + 1) % kPresets; continue; }
         if (row == Guide) { guide::open(); continue; }
         if (row == TWeapon) { next_weapon(); continue; }
+        const Config before_cfg = g_cfg;
         const ConfigText before = config_text();
         if (row == TMode) g_tune.mode = (g_tune.mode + 1) % 3;
         else if (row == TOwn) {
@@ -2918,7 +2962,7 @@ void tick()
             len = next;
         }
         save_changed(before);
-        sync_host_settings();
+        sync_host_settings(before_cfg);
     }
     if (api) build();
 }
@@ -3513,7 +3557,9 @@ inline bool start(const vise_host_api_v1* host, uintptr_t image_base, const char
     std::snprintf(g_ini, sizeof g_ini, "%s", ini_path);
     read_config();
     if (!ini_stamp()) save_config();
+    const ConfigText before_host = config_text();
     apply_host_settings();
+    save_changed(before_host);
     g_ini_seen = ini_stamp();
     const char* who = bundled ? "overkill (bundled)" : "overkill";
     g_base = image_base ? image_base : game::find_image_base();

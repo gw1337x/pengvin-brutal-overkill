@@ -293,26 +293,32 @@ inline void* menu_getter(bool force = false)
     }
     if (!force && detail::g_vise_last_probe_ns && now - detail::g_vise_last_probe_ns < 1000000000ull) return nullptr;
     detail::g_vise_last_probe_ns = now;
-    std::string path;
+    // PengVIn loads mods from unlinked temp copies (<mod>/.pengvin-mod-XXXXXX), falling back to the
+    // real filename only on read-only filesystems. Collect all mod/VISE candidates inside dl_iterate_phdr,
+    // then probe each outside the loader lock for vise_menu_get_ext_v1.
+    std::vector<std::string> candidates;
     dl_iterate_phdr(
         [](dl_phdr_info* info, size_t, void* user) -> int {
             const std::string_view name = info && info->dlpi_name ? info->dlpi_name : "";
-            if (name == "libvise.so" || name.ends_with("/libvise.so")) {
-                *static_cast<std::string*>(user) = std::string(name);
-                return 1;
+            if (name == "libvise.so" || name.ends_with("/libvise.so") ||
+                name.find("/.pengvin-mod-") != std::string_view::npos || name.starts_with(".pengvin-mod-")) {
+                static_cast<std::vector<std::string>*>(user)->emplace_back(name);
             }
             return 0;
         },
-        &path);
-    if (path.empty()) return nullptr;
-    void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
-    if (!lib) return nullptr;
-    void* sym = dlsym(lib, "vise_menu_get_ext_v1");
-    dlclose(lib);
-    if (!sym) return nullptr;
-    detail::g_vise_path = std::move(path);
-    detail::g_vise_menu_fn = sym;
-    return sym;
+        &candidates);
+    for (const auto& path : candidates) {
+        void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
+        if (!lib) continue;
+        void* sym = dlsym(lib, "vise_menu_get_ext_v1");
+        dlclose(lib);
+        if (sym) {
+            detail::g_vise_path = path;
+            detail::g_vise_menu_fn = sym;
+            return sym;
+        }
+    }
+    return nullptr;
 }
 
 } // namespace overkill::os
