@@ -77,7 +77,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.1.3 (Brutal Overkill, based on Overkill 1.3.0)";
+inline constexpr const char* kVersion = "1.1.4 (Brutal Overkill, based on Overkill 1.3.0)";
 
 namespace {
 
@@ -2184,6 +2184,12 @@ void read_config()
 {
     g_cfg.enabled = read_bool("Enabled", true);
     g_cfg.dismemberment = read_bool("Dismemberment", true);
+    g_cfg.melee_dismember = read_bool("MeleeDismember", false);
+    g_cfg.blade_dismember = read_bool("BladeDismember", true);
+    g_cfg.dismember_chance = read_float("DismemberChance", 100.f, 0.f, 100.f);
+    g_cfg.damage_threshold_scale = read_float("DamageThresholdScale", 1.f, 0.25f, 3.f);
+    g_cfg.brutal_fistfights = read_bool("BrutalFistfights", true);
+    g_cfg.seamless_slowmo = read_bool("SeamlessSlowMo", true);
     g_cfg.share = read_float("HealthShare", .5f, .05f, 1.f);
     g_cfg.explosion_radius = read_float("ExplosionRadius", 8.f, 1.f, 50.f);
     g_cfg.burst_radius = read_float("DirectBlastRadius", 3.f, 0.f, 50.f);
@@ -2249,9 +2255,12 @@ void read_config()
         for (int a = 0; a < 3; ++a) if (os::same_text(v, kIniChangesKeys[a])) g_cfg.ini_changes = a;
     }
 }
-// A host with its own settings page puts its values back over overkill.ini's here, each time the file is read.
+// A host with its own settings page puts its values back over overkill.ini's on startup, and receives updates
+// whenever the user changes a shared setting through the VISE menu, presets, or live overkill.ini edits.
 void (*g_host_settings)() = nullptr;
+void (*g_sync_host_settings)() = nullptr;
 void apply_host_settings() { if (g_host_settings) g_host_settings(); }
+void sync_host_settings() { if (g_sync_host_settings) g_sync_host_settings(); }
 // overkill.ini's last write time, to tell hand edits from Overkill's own saves
 uint64_t ini_stamp() { return os::file_stamp(g_ini); }
 uint64_t g_ini_seen = 0;   // the stamp after Overkill last read or wrote it
@@ -2262,6 +2271,12 @@ template <class W> void emit_config(W&& w)
     auto f = [&](const char* k, float v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); w(k, b); };
     w("Enabled", g_cfg.enabled ? "true" : "false");
     w("Dismemberment", g_cfg.dismemberment ? "true" : "false");
+    w("MeleeDismember", g_cfg.melee_dismember ? "true" : "false");
+    w("BladeDismember", g_cfg.blade_dismember ? "true" : "false");
+    f("DismemberChance", g_cfg.dismember_chance);
+    f("DamageThresholdScale", g_cfg.damage_threshold_scale);
+    w("BrutalFistfights", g_cfg.brutal_fistfights ? "true" : "false");
+    w("SeamlessSlowMo", g_cfg.seamless_slowmo ? "true" : "false");
     f("ExplosionRadius", g_cfg.explosion_radius);
     f("DirectBlastRadius", g_cfg.burst_radius);
     w("FatalCuts", g_cfg.fatal_cuts ? "true" : "false");
@@ -2337,7 +2352,7 @@ void save_changed(const ConfigText& before)
 void apply_ini_edit()
 {
     read_config();
-    apply_host_settings();
+    sync_host_settings();
     g_ini_seen = ini_stamp();
     g_ini_pending = false;
     if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: applied the edits to overkill.ini");
@@ -2378,7 +2393,7 @@ bool load_preset(int slot)
     g_section = "overkill";
     g_cfg.log = log;
     save_config(); // the loaded preset becomes the live settings
-    apply_host_settings();
+    sync_host_settings();
     g_ini_pending = false;
     return true;
 }
@@ -2399,7 +2414,9 @@ struct MenuApi { // vise-menu public extension ABI v1
 namespace guide { bool available(); void open(); }
 
 namespace menu {
-enum Row { IniApply, IniAlwaysApply, IniStopAsking, Guide, Enabled, SurviveSmall, SurviveLarge, Dying, Spare, SpareStory, Blood, Logging, IniMode,
+enum Row { IniApply, IniAlwaysApply, IniStopAsking, Guide, Enabled, Dismemberment, MeleeDismember, BladeDismember,
+           DismemberChance, ThresholdScale, BrutalFistfights, SeamlessSlowMo, SurviveSmall, SurviveLarge, Dying,
+           Spare, SpareStory, Blood, Logging, IniMode,
            KillCam, CamRange, SlowSpeed, Cooldown, CamKind, CamFirst, CamLast = CamFirst + 5 * 5 - 1, CamMore, AdvLongFrom, AdvHold, AdvFreeze, AdvFly,
            TMode, TType, TWeapon, TOwn, TCut, TPartFirst, TPartLast = TPartFirst + kTuneParts - 1, TFallTo, TFallFrom, TFallMin,
            TDrop, TuneRealism, TuneScaled, PresetSlot, PresetFirst, PresetLast = PresetFirst + 2 * kPresets - 1, Count };
@@ -2414,11 +2431,11 @@ int sel_cam = 1;        // kill cam page: which kind of kill is shown (headshots
 bool cam_more = false;  // kill cam page: the long-shot and fly-in rows shown
 int sel_preset = 0;     // presets page: which slot is shown
 inline int preset_slot(int row) { return row >= PresetFirst && row <= PresetLast ? (row - PresetFirst) / 2 : -1; }
-constexpr const char* page_id = "overkill_settings";
-constexpr const char* cam_page_id = "overkill_killcam"; // the kill cam rows, on their own page
+constexpr const char* page_id = "brutal_overkill_settings";
+constexpr const char* cam_page_id = "brutal_overkill_killcam"; // the kill cam rows, on their own page
 const MenuApi* api = nullptr;
-constexpr const char* tune_page_id = "overkill_tuning"; // what it takes to cut, per weapon type and weapon
-constexpr const char* presets_page_id = "overkill_presets"; // save and load whole sets of settings
+constexpr const char* tune_page_id = "brutal_overkill_tuning"; // what it takes to cut, per weapon type and weapon
+constexpr const char* presets_page_id = "brutal_overkill_presets"; // save and load whole sets of settings
 uint64_t page = 0, cam_page = 0, tune_page = 0, presets_page = 0;
 inline const char* page_of(int row)
 {
@@ -2479,9 +2496,9 @@ double retry = 0;
 std::mutex mutex;
 std::vector<std::pair<int, int>> pending;
 
-const MenuApi* resolve()
+const MenuApi* resolve(bool force = false)
 {
-    auto get = reinterpret_cast<const MenuApi*(VISE_CALL*)()>(os::menu_getter());
+    auto get = reinterpret_cast<const MenuApi*(VISE_CALL*)()>(os::menu_getter(force));
     const MenuApi* a = get ? get() : nullptr;
     return a && a->major == 1 && a->submenu && a->toggle && a->action && a->remove_item && a->set_toggle ? a : nullptr;
 }
@@ -2491,6 +2508,11 @@ bool* flag(int row)
     if (preset_slot(row) >= 0) return nullptr;
     switch (row) {
     case Enabled: return &g_cfg.enabled;
+    case Dismemberment: return &g_cfg.dismemberment;
+    case MeleeDismember: return &g_cfg.melee_dismember;
+    case BladeDismember: return &g_cfg.blade_dismember;
+    case BrutalFistfights: return &g_cfg.brutal_fistfights;
+    case SeamlessSlowMo: return &g_cfg.seamless_slowmo;
     case TOwn: return &s_own;
     case TCut: return &s_cut;
     case Dying: return &g_cfg.dying;
@@ -2514,7 +2536,18 @@ std::array<std::string, Count> labels()
     std::array<std::string, Count> l;
     char b[96];
     if (guide::available()) l[Guide] = "Open the setup guide";
-    l[Enabled] = "Overkill dismemberment";
+    l[Enabled] = "Enable Brutal Overkill";
+    l[Dismemberment] = "Enable dismemberment";
+    if (g_cfg.dismemberment) {
+        l[MeleeDismember] = "Blunt / pistol-whip dismemberment";
+        l[BladeDismember] = "Blade dismemberment";
+        std::snprintf(b, sizeof b, "Dismemberment chance: %.0f%% (press to change)", g_cfg.dismember_chance);
+        l[DismemberChance] = b;
+        std::snprintf(b, sizeof b, "Damage threshold scale: %.2gx (press to change)", g_cfg.damage_threshold_scale);
+        l[ThresholdScale] = b;
+    }
+    l[BrutalFistfights] = "Brutal fistfights";
+    l[SeamlessSlowMo] = "Seamless kill slow-mo (when Kill cam is off)";
     l[Dying] = "Maimed peds crawl and die slowly";
     std::snprintf(b, sizeof b, "   Lose a hand or a foot: %.0f%% live on, writhing (press to change)", g_cfg.survive_small);
     l[SurviveSmall] = b;
@@ -2664,7 +2697,14 @@ const char* describe(int row)
             ? "Saves every Overkill setting as it is now (all pages) to this preset slot in overkill.ini, replacing what was there."
             : "Loads every Overkill setting from this preset slot, replacing the current ones (logging stays as it is).";
     switch (row) {
-    case Enabled: return "Peds hit hard enough lose body parts through the game's own dismemberment system.";
+    case Enabled: return "Master switch for Brutal Overkill dismemberment, slow motion, and fistfights.";
+    case Dismemberment: return "Turn off to disable limb and explosion dismemberment while keeping Brutal Fistfights and slow motion.";
+    case MeleeDismember: return "Off stops pistol-whips and punches from blowing off heads.";
+    case BladeDismember: return "Allow knives and bladed weapons to sever limbs.";
+    case DismemberChance: return "Global chance for qualifying hits to sever a limb. Each press steps through 0, 10, 25, 50, 75, 90 and 100%.";
+    case ThresholdScale: return "Multiplier on all body-part damage thresholds: higher requires heavier hits. Each press steps through x0.25 to x3.";
+    case BrutalFistfights: return "Punches start lighter and ramp up per strike so fistfights last longer (fine-tune in PengVIn Mod Settings).";
+    case SeamlessSlowMo: return "Smooth kill slow motion without moving your camera while Kill cam is off.";
     case TMode: return "Simple: one set of settings for every weapon. By weapon type: each type (pistols, revolvers, shotguns...) has its own. By weapon: types, plus any weapon you give its own settings; the rest follow their type. Your settings in each are kept when you switch.";
     case TType: return "The weapon type to show and change below. Types are the game's own weapon groups; SMGs are split into compact (one-handed) and full-size. Explosions, Vehicles and Fists cover hits with no listed weapon.";
     case TWeapon: return "Pick one weapon of this type to give it its own settings, or the whole type. Weapons without their own settings follow their type.";
@@ -2722,12 +2762,13 @@ void tick()
     const MenuApi* now = resolve();
     if (now != api) { api = nullptr; page = 0; cam_page = 0; tune_page = 0; presets_page = 0; items.fill(0); shown.clear(); }
     if (!api && now && g_time >= retry) {
-        if (now->submenu(page_id, "Overkill", "Heavy hits tear off the limb they land on; direct explosions tear peds apart.", &page) == VISE_OK &&
-            now->submenu(cam_page_id, "Overkill: Kill cam", "Slow motion and a camera on your kills: which kills, basic or advanced, how often and how long.", &cam_page) == VISE_OK &&
-            now->submenu(tune_page_id, "Overkill: Weapons and gore", "What it takes to cut, per weapon type and per weapon: each body part, range falloff, and whether limbs drop or fly.", &tune_page) == VISE_OK &&
-            now->submenu(presets_page_id, "Overkill: Presets", "Load the built-in Realistic Weapons or Rockstar Weapons tuning, or save all your Overkill settings to a preset slot and load them back.", &presets_page) == VISE_OK)
+        if (now->submenu(page_id, "Brutal Overkill", "Configurable dismemberment, seamless slow-mo, and Brutal Fistfights.", &page) == VISE_OK &&
+            now->submenu(cam_page_id, "Brutal Overkill: Kill cam", "Slow motion and a camera on your kills: which kills, basic or advanced, how often and how long.", &cam_page) == VISE_OK &&
+            now->submenu(tune_page_id, "Brutal Overkill: Weapons and gore", "What it takes to cut, per weapon type and per weapon: each body part, range falloff, and whether limbs drop or fly.", &tune_page) == VISE_OK &&
+            now->submenu(presets_page_id, "Brutal Overkill: Presets", "Load the built-in Realistic Weapons or Rockstar Weapons tuning, or save all your Overkill settings to a preset slot and load them back.", &presets_page) == VISE_OK) {
             api = now;
-        else {
+            logf(VISE_LOG_INFO, "overkill: VISE menu pages registered (Extensions & Custom Menus > Brutal Overkill)");
+        } else {
             if (page && now->remove_submenu) now->remove_submenu(page);
             if (cam_page && now->remove_submenu) now->remove_submenu(cam_page);
             if (tune_page && now->remove_submenu) now->remove_submenu(tune_page);
@@ -2743,10 +2784,10 @@ void tick()
         const uint64_t st = ini_stamp();
         if (st && st != g_ini_seen) {
             g_ini_seen = st;
-            if (g_cfg.ini_changes == IniAlways || (g_cfg.ini_changes == IniAsk && !os::kHasMenu)) apply_ini_edit();
+            if (g_cfg.ini_changes == IniAlways || (g_cfg.ini_changes == IniAsk && (!os::kHasMenu || !api))) apply_ini_edit();
             else if (g_cfg.ini_changes == IniAsk && !g_ini_pending) {
                 g_ini_pending = true;
-                logf(VISE_LOG_INFO, "overkill: overkill.ini was edited; apply it from the Overkill menu page");
+                logf(VISE_LOG_INFO, "overkill: overkill.ini was edited; apply it from the Brutal Overkill menu page");
             }
         }
     }
@@ -2800,6 +2841,12 @@ void tick()
         else if (row == TuneRealism || row == TuneScaled) {
             apply_style(row == TuneScaled);
             if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: loaded the %s tuning", row == TuneScaled ? "Rockstar Weapons" : "Realistic Weapons");
+        }
+        else if (row == DismemberChance) {
+            cycle(g_cfg.dismember_chance, {0.f, 10.f, 25.f, 50.f, 75.f, 90.f, 100.f});
+        }
+        else if (row == ThresholdScale) {
+            cycle(g_cfg.damage_threshold_scale, {.25f, .5f, .75f, 1.f, 1.25f, 1.5f, 2.f, 2.5f, 3.f});
         }
         else if (row == SurviveSmall || row == SurviveLarge) {
             float& v = row == SurviveSmall ? g_cfg.survive_small : g_cfg.survive_large;
@@ -2871,6 +2918,7 @@ void tick()
             len = next;
         }
         save_changed(before);
+        sync_host_settings();
     }
     if (api) build();
 }
@@ -3330,7 +3378,7 @@ void mark_standalone(bool) {}
 
 void drop_menu()
 {
-    if (menu::api) {
+    if (menu::api && menu::resolve(true) == menu::api) {
         for (auto it : menu::items) if (it) menu::api->remove_item(it);
         if (menu::page && menu::api->remove_submenu) menu::api->remove_submenu(menu::page);
         if (menu::cam_page && menu::api->remove_submenu) menu::api->remove_submenu(menu::cam_page);

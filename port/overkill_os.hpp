@@ -120,7 +120,7 @@ inline uint64_t file_stamp(const char* path)
 }
 
 // vise-menu's extension getter (vise_menu_get_ext_v1), if it is loaded.
-inline void* menu_getter()
+inline void* menu_getter(bool = false)
 {
     HMODULE m = GetModuleHandleW(L"vise-menu.asi");
     return m ? reinterpret_cast<void*>(GetProcAddress(m, "vise_menu_get_ext_v1")) : nullptr;

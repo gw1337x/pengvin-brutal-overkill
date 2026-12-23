@@ -3,9 +3,12 @@
 // convention. overkill_pengvin.cpp sets `host` before anything here is used.
 #pragma once
 
+#include <dlfcn.h>
+#include <link.h>
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cstddef>
@@ -91,7 +94,7 @@ namespace overkill::os {
 using pengvin::host;
 
 inline constexpr size_t kPathMax = 4096;
-inline constexpr bool kHasMenu = false; // VISE's menu is Windows only: settings are in overkill.ini
+inline constexpr bool kHasMenu = true; // VISE menu is available when libvise.so is loaded alongside this mod
 
 inline bool same_text(const char* a, const char* b) { return strcasecmp(a, b) == 0; }
 
@@ -254,6 +257,62 @@ inline void ini_write(const char* section, const char* key, const char* value, c
     ini.save();
 }
 
-inline void* menu_getter() { return nullptr; }
+namespace detail {
+inline std::string g_vise_path;
+inline void* g_vise_menu_fn = nullptr;
+inline uint64_t g_vise_last_probe_ns = 0;
+
+inline uint64_t monotonic_ns()
+{
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
+}
+} // namespace detail
+
+// Finds VISE Menu's extension getter (vise_menu_get_ext_v1) in libvise.so if VISE is loaded.
+// PengVIn opens mods with RTLD_LOCAL, so RTLD_DEFAULT cannot see libvise.so; dl_iterate_phdr locates its
+// loaded path and dlopen(RTLD_NOLOAD) queries the symbol without keeping an extra reference or requiring VISE.
+inline void* menu_getter(bool force = false)
+{
+    const uint64_t now = detail::monotonic_ns();
+    if (detail::g_vise_menu_fn) {
+        if (!force && now - detail::g_vise_last_probe_ns < 1000000000ull) return detail::g_vise_menu_fn;
+        detail::g_vise_last_probe_ns = now;
+        void* lib = !detail::g_vise_path.empty() ? dlopen(detail::g_vise_path.c_str(), RTLD_NOW | RTLD_NOLOAD) : nullptr;
+        if (lib) {
+            void* sym = dlsym(lib, "vise_menu_get_ext_v1");
+            dlclose(lib);
+            if (sym) {
+                detail::g_vise_menu_fn = sym;
+                return sym;
+            }
+        }
+        detail::g_vise_path.clear();
+        detail::g_vise_menu_fn = nullptr;
+    }
+    if (!force && detail::g_vise_last_probe_ns && now - detail::g_vise_last_probe_ns < 1000000000ull) return nullptr;
+    detail::g_vise_last_probe_ns = now;
+    std::string path;
+    dl_iterate_phdr(
+        [](dl_phdr_info* info, size_t, void* user) -> int {
+            const std::string_view name = info && info->dlpi_name ? info->dlpi_name : "";
+            if (name == "libvise.so" || name.ends_with("/libvise.so")) {
+                *static_cast<std::string*>(user) = std::string(name);
+                return 1;
+            }
+            return 0;
+        },
+        &path);
+    if (path.empty()) return nullptr;
+    void* lib = dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
+    if (!lib) return nullptr;
+    void* sym = dlsym(lib, "vise_menu_get_ext_v1");
+    dlclose(lib);
+    if (!sym) return nullptr;
+    detail::g_vise_path = std::move(path);
+    detail::g_vise_menu_fn = sym;
+    return sym;
+}
 
 } // namespace overkill::os
