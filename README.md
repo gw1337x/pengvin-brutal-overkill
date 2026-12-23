@@ -5,7 +5,7 @@ Configurable combat overhaul fork of [WinterMeat's Overkill VI](https://github.c
 ## What's New Over Overkill VI
 
 - **No accidental pistol-whip head explosions:** melee strikes with a firearm are detected via melee combat state and treated as blunt melee instead of point-blank gunshots. Blunt/unarmed dismemberment is off by default (toggleable in PengVIn settings); switched on, only heavy blows take a piece off.
-- **Live dismemberment & damage controls:** adjust **Dismemberment chance (%)** (`0–100%`) and **Damage threshold scale** (`0.25–3.0x`) directly in PengVIn's mod settings.
+- **Live dismemberment & damage controls:** toggle **Enable dismemberment** on or off independently (so you can run **Brutal Fistfights** and slow-mo without dismemberment), and adjust **Dismemberment chance (%)** (`0–100%`) and **Damage threshold scale** (`0.25–3.0x`) directly in PengVIn's mod settings.
 - **Seamless slow-motion:** smooth combat slowdown on kills *without* hijacking your camera when **Kill Cam** is off (default), with live sliders for chance (`0–100%`), speed, duration, ease-out recovery, and cooldown.
 - **Brutal Fistfights:**
   - **Dynamic melee damage ramp:** punches start at configurable reduced damage (`0–100%`, default `25%`), ramp up per landed strike (`+5%`/hit up to a configurable cap), and reset after an inactivity pause (`3.5 s`). Strikes that kill in one hit are not refunded.

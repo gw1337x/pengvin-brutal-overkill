@@ -77,7 +77,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.1.2 (Brutal Overkill, based on Overkill 1.3.0)";
+inline constexpr const char* kVersion = "1.1.3 (Brutal Overkill, based on Overkill 1.3.0)";
 
 namespace {
 
@@ -101,6 +101,7 @@ constexpr const char* kKillNames[5] = {"driving", "headshot", "gunshot", "explos
 
 struct Config {
     bool enabled = true;
+    bool dismemberment = true;   // master switch for limb/explosion dismemberment (off = Brutal Fistfights / slow-mo only)
     bool explosions = true;
     bool vehicles = true;
     bool gunshots = true;        // gunshots and any other cause
@@ -1962,6 +1963,7 @@ void scan()
         // tuning, counting the share of health that weapon takes off the living.
         bool corpse = false;
         if (drop <= 0) {
+            if (!g_cfg.dismemberment) continue;
             if (now > 0 || t.dead_at <= 0 || g_time - t.dead_at < .5) continue;
             if (!t.corpse_ready) { // forget what killed them: only later hits count
                 g_inv.invoke_void(vise::natives::ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, h);
@@ -2088,10 +2090,10 @@ void scan()
                                    (src.type == TBlade && !g_cfg.blade_dismember);
         uint64_t limbs = 0;
         const char* what = "nothing";
-        if (!melee_blocked && tune.cut && direct_blast && clears(TpTorso)) {
+        if (g_cfg.dismemberment && !melee_blocked && tune.cut && direct_blast && clears(TpTorso)) {
             limbs = game::burst_mask;
             what = "whole body (direct blast)";
-        } else if (!melee_blocked && tune.cut && part && part->limb >= 0 && clears(tp)) {
+        } else if (g_cfg.dismemberment && !melee_blocked && tune.cut && part && part->limb >= 0 && clears(tp)) {
             limbs = 1ull << part->limb;
             what = part->name;
         }
@@ -2181,6 +2183,7 @@ void read_tuning()
 void read_config()
 {
     g_cfg.enabled = read_bool("Enabled", true);
+    g_cfg.dismemberment = read_bool("Dismemberment", true);
     g_cfg.share = read_float("HealthShare", .5f, .05f, 1.f);
     g_cfg.explosion_radius = read_float("ExplosionRadius", 8.f, 1.f, 50.f);
     g_cfg.burst_radius = read_float("DirectBlastRadius", 3.f, 0.f, 50.f);
@@ -2258,6 +2261,7 @@ template <class W> void emit_config(W&& w)
 {
     auto f = [&](const char* k, float v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); w(k, b); };
     w("Enabled", g_cfg.enabled ? "true" : "false");
+    w("Dismemberment", g_cfg.dismemberment ? "true" : "false");
     f("ExplosionRadius", g_cfg.explosion_radius);
     f("DirectBlastRadius", g_cfg.burst_radius);
     w("FatalCuts", g_cfg.fatal_cuts ? "true" : "false");
@@ -3346,7 +3350,7 @@ void drop_menu()
 int64_t bite_here(const vise::NativeHandle& ped, const vise::NativeHandle& attacker, const vise::Vec3& at, float radius,
                   uint32_t flags)
 {
-    if (!g_cfg.enabled) return 0;
+    if (!g_cfg.enabled || !g_cfg.dismemberment) return 0;
     if (!game::available) return -1;
     if (!ped.valid() || !(radius > 0.f) || !std::isfinite(radius) || !std::isfinite(at.x) || !std::isfinite(at.y) ||
         !std::isfinite(at.z))
@@ -3512,7 +3516,7 @@ inline void tick(double dt)
         // PostMortem as they change. Only here, on the game thread, is the game's code changed.
         static bool on = false, limbs = false, late = false;
         static float chance = -1.f;
-        const bool want = !g_deferring && g_cfg.enabled && game::available;
+        const bool want = !g_deferring && g_cfg.enabled && g_cfg.dismemberment && game::available;
         if (want && (!on || chance != bullet_roll() || limbs != g_cfg.full_limbs || late != g_cfg.post_mortem)) {
             if (on) native_gore::disable();
             limbs = g_cfg.full_limbs;

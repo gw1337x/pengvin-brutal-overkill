@@ -43,6 +43,7 @@ std::string g_ini_path;
 
 struct HostConfigIds {
     uint32_t enabled = 0;
+    uint32_t dismemberment = 0;
     uint32_t melee_dismember = 0;
     uint32_t blade_dismember = 0;
     uint32_t dismember_chance = 0;
@@ -127,6 +128,7 @@ void on_bool_change(uintptr_t user, uint32_t, bool value)
     case 16: overkill::g_cfg.melee_facial_injuries = value; break;
     case 17: overkill::g_cfg.hitstop_strong_only = value; break;
     case 18: overkill::g_cfg.keep_corpses = value; break;
+    case 19: overkill::g_cfg.dismemberment = value; break;
     default: break;
     }
 }
@@ -165,6 +167,7 @@ void apply_host_config()
     if (!pv::host || !pv::host->config.get_bool || !pv::host->config.get_float) return;
     const auto ctx = pv::host->config.ctx;
     if (g_cfg_ids.enabled) overkill::g_cfg.enabled = pv::host->config.get_bool(ctx, g_cfg_ids.enabled);
+    if (g_cfg_ids.dismemberment) overkill::g_cfg.dismemberment = pv::host->config.get_bool(ctx, g_cfg_ids.dismemberment);
     if (g_cfg_ids.melee_dismember) overkill::g_cfg.melee_dismember = pv::host->config.get_bool(ctx, g_cfg_ids.melee_dismember);
     if (g_cfg_ids.blade_dismember) overkill::g_cfg.blade_dismember = pv::host->config.get_bool(ctx, g_cfg_ids.blade_dismember);
     if (g_cfg_ids.seamless_slowmo) overkill::g_cfg.seamless_slowmo = pv::host->config.get_bool(ctx, g_cfg_ids.seamless_slowmo);
@@ -237,6 +240,7 @@ void register_host_config(const pv::Host* host)
         return host->config.register_float(ctx, tv(key), tv(label), tv(desc), def, lo, hi, step, on_float_change, slot);
     };
     g_cfg_ids.enabled = reg_b("enabled", "Enable Brutal Overkill", "Master switch for dismemberment, slow-mo, and fistfights.", ini_bool("Enabled", true), 0);
+    g_cfg_ids.dismemberment = reg_b("dismemberment", "Enable dismemberment", "Turn off to disable limb/explosion dismemberment while keeping Brutal Fistfights and slow-mo.", ini_bool("Dismemberment", true), 19);
     g_cfg_ids.melee_dismember = reg_b("melee_dismember", "Blunt / pistol-whip dismemberment", "Off stops pistol-whips and punches from blowing off heads.", false, 10);
     g_cfg_ids.blade_dismember = reg_b("blade_dismember", "Blade dismemberment", "Allow knives and bladed weapons to sever limbs.", true, 11);
     g_cfg_ids.dismember_chance = reg_f("dismember_chance", "Dismemberment chance (%)", "Chance for qualifying hits to sever a limb (0-100%).", 100.0, 0.0, 100.0, 5.0, 4);
