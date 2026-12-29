@@ -48,11 +48,13 @@ struct HostConfigIds {
     uint32_t dismemberment = 0;
     uint32_t melee_dismember = 0;
     uint32_t blade_dismember = 0;
+    uint32_t realistic_weapons = 0;
     uint32_t dismember_chance = 0;
     uint32_t damage_threshold_scale = 0;
     uint32_t brutal_fistfights = 0;
     uint32_t melee_training = 0;
     uint32_t melee_facial_injuries = 0;
+    uint32_t melee_blood_pools = 0;
     uint32_t melee_start_scale = 0;
     uint32_t melee_step_pct = 0;
     uint32_t melee_max_pct = 0;
@@ -97,6 +99,7 @@ public:
         path_ = path;
         values_.clear();
         loaded_ = false;
+        existed_ = false;
         dirty_ = false;
     }
     void load()
@@ -105,6 +108,7 @@ public:
         loaded_ = true;
         values_.clear();
         std::ifstream in(path_);
+        existed_ = in.good();
         for (std::string line; std::getline(in, line);) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             const size_t eq = line.find('=');
@@ -112,12 +116,18 @@ public:
             values_[line.substr(0, eq)] = line.substr(eq + 1);
         }
     }
+    bool existed()
+    {
+        load();
+        return existed_;
+    }
     bool get_bool(const char* key, bool def)
     {
         load();
         const auto it = values_.find(key);
         if (it == values_.end()) return def;
-        return overkill::os::same_text(it->second.c_str(), "true") || it->second == "1";
+        return overkill::os::same_text(it->second.c_str(), "true") || it->second == "1" ||
+               overkill::os::same_text(it->second.c_str(), "on") || overkill::os::same_text(it->second.c_str(), "yes");
     }
     float get_float(const char* key, float def)
     {
@@ -163,6 +173,7 @@ private:
     std::string path_;
     std::map<std::string, std::string> values_;
     bool loaded_ = false;
+    bool existed_ = false;
     bool dirty_ = false;
 } g_sync;
 
@@ -231,6 +242,13 @@ void on_bool_change(uintptr_t user, uint32_t, bool value)
     case 17: apply(overkill::g_cfg.hitstop_strong_only, "HitstopStrongOnly"); break;
     case 18: apply(overkill::g_cfg.keep_corpses, "KeepCorpses"); break;
     case 19: apply(overkill::g_cfg.dismemberment, "Dismemberment"); break;
+    case 20: apply(overkill::g_cfg.melee_blood_pools, "MeleeBloodPools"); break;
+    case 21:
+        // Apply on the game thread once started (and persist + update sync baseline only after overkill.ini is open).
+        if (overkill::g_started.load(std::memory_order_acquire)) {
+            overkill::g_pending_realistic.store(value ? 1 : 0, std::memory_order_release);
+        }
+        break;
     default: break;
     }
 }
@@ -276,11 +294,14 @@ void reconcile_host_config()
 {
     if (!pv::host || !pv::host->config.get_bool || !pv::host->config.get_float) return;
     const auto ctx = pv::host->config.ctx;
+    // On first startup before .overkill-sync.ini exists, PengVIn's persisted Mod Settings win over any older
+    // overkill.ini values (e.g. a setting the user explicitly turned off in PengVIn) so the baseline is seeded cleanly.
+    const bool first_sync = !g_sync.existed();
     auto merge_b = [&](uint32_t id, const char* key, bool def, bool& field) {
         if (!id) return;
         const bool base = g_sync.get_bool(key, def);
         const bool host_v = pv::host->config.get_bool(ctx, id);
-        if (host_v != base) {
+        if (first_sync || host_v != base) {
             field = host_v;
             g_sync.set_bool(key, host_v);
         } else if (field != base) {
@@ -295,7 +316,7 @@ void reconcile_host_config()
         const float base = g_sync.get_float(key, def);
         const float host_v = static_cast<float>(std::clamp(pv::host->config.get_float(ctx, id), lo, hi));
         const float ini_v = std::isfinite(field) ? static_cast<float>(std::clamp(static_cast<double>(field), lo, hi)) : def;
-        if (std::fabs(host_v - base) > 1e-4f) {
+        if (first_sync || std::fabs(host_v - base) > 1e-4f) {
             field = host_v;
             g_sync.set_float(key, host_v);
         } else if (std::fabs(ini_v - base) > 1e-4f) {
@@ -307,14 +328,20 @@ void reconcile_host_config()
             g_sync.set_float(key, ini_v);
         }
     };
+    const bool prev_realistic = overkill::g_cfg.realistic_weapons;
+    const bool base_realistic = g_sync.get_bool("RealisticWeapons", false);
     merge_b(g_cfg_ids.enabled, "Enabled", true, overkill::g_cfg.enabled);
     merge_b(g_cfg_ids.dismemberment, "Dismemberment", true, overkill::g_cfg.dismemberment);
     merge_b(g_cfg_ids.melee_dismember, "MeleeDismember", false, overkill::g_cfg.melee_dismember);
     merge_b(g_cfg_ids.blade_dismember, "BladeDismember", true, overkill::g_cfg.blade_dismember);
+    merge_b(g_cfg_ids.realistic_weapons, "RealisticWeapons", false, overkill::g_cfg.realistic_weapons);
+    if (overkill::g_cfg.realistic_weapons != base_realistic || overkill::g_cfg.realistic_weapons != prev_realistic)
+        overkill::apply_realistic_weapons(overkill::g_cfg.realistic_weapons, false);
     merge_b(g_cfg_ids.seamless_slowmo, "SeamlessSlowMo", true, overkill::g_cfg.seamless_slowmo);
     merge_b(g_cfg_ids.brutal_fistfights, "BrutalFistfights", true, overkill::g_cfg.brutal_fistfights);
     merge_b(g_cfg_ids.melee_training, "MeleeTraining", false, overkill::g_cfg.melee_training);
     merge_b(g_cfg_ids.melee_facial_injuries, "MeleeFacialInjuries", true, overkill::g_cfg.melee_facial_injuries);
+    merge_b(g_cfg_ids.melee_blood_pools, "MeleeBloodPools", false, overkill::g_cfg.melee_blood_pools);
     merge_b(g_cfg_ids.melee_hitstop, "MeleeHitstop", true, overkill::g_cfg.melee_hitstop);
     merge_b(g_cfg_ids.hitstop_strong_only, "HitstopStrongOnly", true, overkill::g_cfg.hitstop_strong_only);
     merge_b(g_cfg_ids.kill_cam, "KillCam", false, overkill::g_cfg.kill_cam);
@@ -374,10 +401,12 @@ void push_host_config(const overkill::Config& before)
     sync_b(g_cfg_ids.dismemberment, "Dismemberment", before.dismemberment, overkill::g_cfg.dismemberment);
     sync_b(g_cfg_ids.melee_dismember, "MeleeDismember", before.melee_dismember, overkill::g_cfg.melee_dismember);
     sync_b(g_cfg_ids.blade_dismember, "BladeDismember", before.blade_dismember, overkill::g_cfg.blade_dismember);
+    sync_b(g_cfg_ids.realistic_weapons, "RealisticWeapons", before.realistic_weapons, overkill::g_cfg.realistic_weapons);
     sync_b(g_cfg_ids.seamless_slowmo, "SeamlessSlowMo", before.seamless_slowmo, overkill::g_cfg.seamless_slowmo);
     sync_b(g_cfg_ids.brutal_fistfights, "BrutalFistfights", before.brutal_fistfights, overkill::g_cfg.brutal_fistfights);
     sync_b(g_cfg_ids.melee_training, "MeleeTraining", before.melee_training, overkill::g_cfg.melee_training);
     sync_b(g_cfg_ids.melee_facial_injuries, "MeleeFacialInjuries", before.melee_facial_injuries, overkill::g_cfg.melee_facial_injuries);
+    sync_b(g_cfg_ids.melee_blood_pools, "MeleeBloodPools", before.melee_blood_pools, overkill::g_cfg.melee_blood_pools);
     sync_b(g_cfg_ids.melee_hitstop, "MeleeHitstop", before.melee_hitstop, overkill::g_cfg.melee_hitstop);
     sync_b(g_cfg_ids.hitstop_strong_only, "HitstopStrongOnly", before.hitstop_strong_only, overkill::g_cfg.hitstop_strong_only);
     sync_b(g_cfg_ids.kill_cam, "KillCam", before.kill_cam, overkill::g_cfg.kill_cam);
@@ -428,11 +457,13 @@ void register_host_config(const pv::Host* host)
     g_cfg_ids.dismemberment = reg_b("dismemberment", "Enable dismemberment", "Turn off to disable limb/explosion dismemberment while keeping Brutal Fistfights and slow-mo.", true, 19);
     g_cfg_ids.melee_dismember = reg_b("melee_dismember", "Blunt / pistol-whip dismemberment", "Off stops pistol-whips and punches from blowing off heads.", false, 10);
     g_cfg_ids.blade_dismember = reg_b("blade_dismember", "Blade dismemberment", "Allow knives and bladed weapons to sever limbs.", true, 11);
+    g_cfg_ids.realistic_weapons = reg_b("realistic_weapons", "Realistic caliber preset", "On: Realistic Weapons (no handgun/SMG limb cuts). Off: default weapon tuning.", false, 21);
     g_cfg_ids.dismember_chance = reg_f("dismember_chance", "Dismemberment chance (%)", "Chance for qualifying hits to sever a limb (0-100%).", 100.0, 0.0, 100.0, 5.0, 4);
     g_cfg_ids.damage_threshold_scale = reg_f("damage_threshold_scale", "Damage threshold scale", "Higher = heavier hits needed to sever (0.25x-3.0x).", 1.0, 0.25, 3.0, 0.05, 5);
     g_cfg_ids.brutal_fistfights = reg_b("brutal_fistfights", "Brutal fistfights", "Punches start lighter and ramp up so fistfights last longer.", true, 13);
     g_cfg_ids.melee_training = reg_b("melee_training", "Fistfight training mode", "Sparring mode: heavily reduces melee damage for you and NPCs.", false, 15);
     g_cfg_ids.melee_facial_injuries = reg_b("melee_facial_injuries", "Progressive facial injuries", "Stack bruising and head blood decals as fistfights go on.", true, 16);
+    g_cfg_ids.melee_blood_pools = reg_b("melee_blood_pools", "Fistfight ground blood splats", "Optional small non-growing ground blood splats during prolonged fistfights.", false, 20);
     g_cfg_ids.melee_start_scale = reg_f("melee_start_scale", "Fistfight starting damage", "Initial melee damage fraction before combo ramp (0.0-1.0).", 0.25, 0.0, 1.0, 0.05, 6);
     g_cfg_ids.melee_step_pct = reg_f("melee_step_pct", "Fistfight ramp step (%)", "Damage percentage added per landed melee strike (0-100%).", 5.0, 0.0, 100.0, 1.0, 7);
     g_cfg_ids.melee_max_pct = reg_f("melee_max_pct", "Fistfight damage cap (%)", "Maximum melee damage percentage at full ramp (1-100%).", 100.0, 1.0, 100.0, 5.0, 8);
@@ -452,7 +483,7 @@ void register_host_config(const pv::Host* host)
     g_cfg_ids.slowmo_cooldown = reg_f("slowmo_cooldown", "Slow-mo cooldown (s)", "Delay after recovery before another kill slow-mo (0-30 s).", 2.0, 0.0, 30.0, 0.25, 17);
     g_cfg_ids.fatal_cuts = reg_b("fatal_cuts", "Fatal cuts", "Losing a head kills instantly; losing a limb causes bleed-out.", true, 2);
     g_cfg_ids.dying_state = reg_b("dying_state", "Injured dying state", "Maimed peds crawl and writhe instead of going limp.", true, 3);
-    g_cfg_ids.blood_pools = reg_b("blood_pools", "Blood pools", "Spawn blood pools under maimed, bleeding, and beaten peds.", true, 4);
+    g_cfg_ids.blood_pools = reg_b("blood_pools", "Blood pools", "Spawn blood pools under dismembered and bleeding-out peds.", true, 4);
     g_cfg_ids.full_limbs = reg_b("full_limbs", "Full limb bullet cuts", "Allow gunshots to sever entire hit limbs.", true, 5);
     g_cfg_ids.post_mortem = reg_b("post_mortem", "Post-mortem cuts", "Allow dismembering bodies after death.", true, 6);
     g_cfg_ids.keep_corpses = reg_b("keep_corpses", "Keep ambient corpses", "Retain nearby ambient corpses longer before engine cleanup.", false, 18);
@@ -464,6 +495,12 @@ void register_host_config(const pv::Host* host)
     g_cfg_ids.bleed_out_seconds = reg_f("bleed_out_seconds", "Bleed-out duration (s)", "Seconds a maimed ped takes to bleed out.", 15.0, 2.0, 120.0, 1.0, 1);
     g_cfg_ids.killcam_range = reg_f("killcam_range", "Slow-mo / Kill Cam range (m)", "Max distance for driving, explosion, and bleed-out slow-mo.", 60.0, 10.0, 2000.0, 5.0, 2);
     g_cfg_ids.logging = reg_b("logging", "Verbose logging", "Log cuts, slow-mo, and bleed-outs to the mod log.", false, 9);
+}
+
+void on_host_preset_synced(bool realistic)
+{
+    g_sync.set_bool("RealisticWeapons", realistic);
+    g_sync.flush();
 }
 
 // Once the player is in the world: the first time Overkill may call the game.
@@ -493,6 +530,7 @@ extern "C" VISE_PLUGIN_EXPORT bool pengvin_mod_entry(const pv::Host* host, Callb
     register_host_config(host);
     overkill::g_host_settings = reconcile_host_config; // 3-way merge between PengVIn settings and overkill.ini on startup
     overkill::g_sync_host_settings = push_host_config; // VISE menu / preset edits sync back to PengVIn's settings
+    overkill::g_on_host_preset_synced = on_host_preset_synced;
     g_vise.size = sizeof g_vise;
     g_vise.abi_major = VISE_ABI_MAJOR;
     g_vise.abi_minor = VISE_ABI_MINOR;
