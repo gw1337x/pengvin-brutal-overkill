@@ -58,6 +58,11 @@ struct HostConfigIds {
     uint32_t arterial_bleeding = 0;
     uint32_t functional_maiming = 0;
     uint32_t mortal_hits_only = 0;
+    uint32_t shot_disarms = 0;
+    uint32_t near_miss_stumbles = 0;
+    uint32_t armour_protection = 0;
+    uint32_t kill_pulse = 0;
+    uint32_t kill_audio = 0;
     uint32_t animal_dismember = 0;
     uint32_t gore_seconds = 0;
     uint32_t bullet_impact_scale = 0;
@@ -260,6 +265,11 @@ void on_bool_change(uintptr_t user, uint32_t, bool value)
     case 25: apply(overkill::g_cfg.arterial_bleeding, "ArterialBleeding"); break;
     case 26: apply(overkill::g_cfg.functional_maiming, "FunctionalMaiming"); break;
     case 27: apply(overkill::g_cfg.mortal_hits_only, "MortalHitsOnly"); break;
+    case 29: apply(overkill::g_cfg.shot_disarms, "ShotDisarms"); break;
+    case 30: apply(overkill::g_cfg.near_miss_stumbles, "NearMissStumbles"); break;
+    case 31: apply(overkill::g_cfg.armour_protection, "ArmourProtection"); break;
+    case 32: apply(overkill::g_cfg.kill_pulse, "KillPulse"); break;
+    case 33: apply(overkill::g_cfg.kill_audio, "KillAudio"); break;
     case 28: apply(overkill::g_cfg.animal_dismember, "AnimalDismember"); break;
     default: break;
     }
@@ -373,6 +383,11 @@ void reconcile_host_config()
     merge_b(g_cfg_ids.arterial_bleeding, "ArterialBleeding", true, overkill::g_cfg.arterial_bleeding);
     merge_b(g_cfg_ids.functional_maiming, "FunctionalMaiming", true, overkill::g_cfg.functional_maiming);
     merge_b(g_cfg_ids.mortal_hits_only, "MortalHitsOnly", true, overkill::g_cfg.mortal_hits_only);
+    merge_b(g_cfg_ids.shot_disarms, "ShotDisarms", false, overkill::g_cfg.shot_disarms);
+    merge_b(g_cfg_ids.near_miss_stumbles, "NearMissStumbles", false, overkill::g_cfg.near_miss_stumbles);
+    merge_b(g_cfg_ids.armour_protection, "ArmourProtection", true, overkill::g_cfg.armour_protection);
+    merge_b(g_cfg_ids.kill_pulse, "KillPulse", false, overkill::g_cfg.kill_pulse);
+    merge_b(g_cfg_ids.kill_audio, "KillAudio", false, overkill::g_cfg.kill_audio);
     merge_b(g_cfg_ids.animal_dismember, "AnimalDismember", true, overkill::g_cfg.animal_dismember);
     merge_b(g_cfg_ids.seamless_slowmo, "SeamlessSlowMo", true, overkill::g_cfg.seamless_slowmo);
     merge_b(g_cfg_ids.kill_cam, "KillCam", false, overkill::g_cfg.kill_cam);
@@ -441,6 +456,11 @@ void push_host_config(const overkill::Config& before)
     sync_b(g_cfg_ids.arterial_bleeding, "ArterialBleeding", before.arterial_bleeding, overkill::g_cfg.arterial_bleeding);
     sync_b(g_cfg_ids.functional_maiming, "FunctionalMaiming", before.functional_maiming, overkill::g_cfg.functional_maiming);
     sync_b(g_cfg_ids.mortal_hits_only, "MortalHitsOnly", before.mortal_hits_only, overkill::g_cfg.mortal_hits_only);
+    sync_b(g_cfg_ids.shot_disarms, "ShotDisarms", before.shot_disarms, overkill::g_cfg.shot_disarms);
+    sync_b(g_cfg_ids.near_miss_stumbles, "NearMissStumbles", before.near_miss_stumbles, overkill::g_cfg.near_miss_stumbles);
+    sync_b(g_cfg_ids.armour_protection, "ArmourProtection", before.armour_protection, overkill::g_cfg.armour_protection);
+    sync_b(g_cfg_ids.kill_pulse, "KillPulse", before.kill_pulse, overkill::g_cfg.kill_pulse);
+    sync_b(g_cfg_ids.kill_audio, "KillAudio", before.kill_audio, overkill::g_cfg.kill_audio);
     sync_b(g_cfg_ids.animal_dismember, "AnimalDismember", before.animal_dismember, overkill::g_cfg.animal_dismember);
     sync_b(g_cfg_ids.seamless_slowmo, "SeamlessSlowMo", before.seamless_slowmo, overkill::g_cfg.seamless_slowmo);
     sync_b(g_cfg_ids.kill_cam, "KillCam", before.kill_cam, overkill::g_cfg.kill_cam);
@@ -502,6 +522,11 @@ void register_host_config(const pv::Host* host)
     g_cfg_ids.arterial_bleeding = reg_b("arterial_bleeding", "Arterial bleeding & blood trails", "Bone-tracked bleeding wounds, directional exit splatters, and crawling blood trails.", true, 25);
     g_cfg_ids.functional_maiming = reg_b("functional_maiming", "Functional maiming", "Arm trauma disarms/ruins aim; leg trauma cripples movement; head hits knock props off.", true, 26);
     g_cfg_ids.mortal_hits_only = reg_b("mortal_hits_only", "Head & heart only instant kills", "Only head and heart shots kill instantly; other lethal hits drop victims to bleed out.", true, 27);
+    g_cfg_ids.shot_disarms = reg_b("shot_disarms", "Animated hand-shot disarms", "Let armed enemies lose one-handed or last weapons when shot. Uses an 80false disarm chance.", false, 29);
+    g_cfg_ids.near_miss_stumbles = reg_b("near_miss_stumbles", "Near-miss stumbles", "Give armed enemies a 50false chance to stumble when shot at. The title controls the cooldown.", false, 30);
+    g_cfg_ids.armour_protection = reg_b("armour_protection", "Armour absorbs trauma", "Intact armour reduces firearm trauma on the covered zone and blocks fractures and severing there.", true, 31);
+    g_cfg_ids.kill_pulse = reg_b("kill_pulse", "Crimson kill pulse", "Brief red lens effect on Kill Cam and seamless slow-mo. Yields to existing grading.", false, 32);
+    g_cfg_ids.kill_audio = reg_b("kill_audio", "Kill Cam impact audio", "Play the built-in head or body cue when Kill Cam or seamless slow-mo starts.", false, 33);
     g_cfg_ids.animal_dismember = reg_b("animal_dismember", "Animal attack dismemberment", "Predators (alligators, cougars, dogs) tear off grabbed limbs on release.", true, 28);
     g_cfg_ids.gore_seconds = reg_f("gore_seconds", "Loose gore lifetime (s)", "Seconds fingers, skull, brain, eyes, and bones remain on the ground (0 = vanilla, up to 600 s).", 120.0, 0.0, 600.0, 15.0, 20);
     g_cfg_ids.bullet_impact_scale = reg_f("bullet_impact_scale", "Bullet impact blood scale", "Multiplier on built-in bullet impact blood spray/mist (1.0x-3.0x).", 1.5, 1.0, 3.0, 0.1, 21);
@@ -546,7 +571,14 @@ void on_tick(uintptr_t, uint32_t, double dt, bool player_ready)
             pv::host->toast(pv::host->ctx, {why.data(), why.size()}, 6000);
         }
     }
-    if (state == Running) overkill::tick(dt);
+    if (state == Running) {
+        if (!player_ready) {
+            overkill::restore_reactions();
+            overkill::kill_effects::update(false);
+            overkill::g_settle_until = overkill::g_time + 3.0;
+        }
+        overkill::tick(dt);
+    }
 }
 
 void on_shutdown(uintptr_t) { overkill::stop(); }

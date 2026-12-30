@@ -2,6 +2,15 @@
 
 Locational trauma, gore, and dismemberment overhaul fork of [WinterMeat's Overkill](https://github.com/WinterMeat/OverkillVI) (GPL-3.0) built for PengVIn — combines staged per-zone wounds, compound limb fractures, arterial bleeding, functional maiming, head & heart only instant kills, directional limb physics, and seamless kill slow-motion with live PengVIn Mod Settings.
 
+## Changes in 1.3.0
+
+- **Armour Protection** is on by default. Firearm hits on a covered zone add one fifth of normal trauma, capped below the fracture threshold while armour remains. Uncovered zones and broken plates use normal damage. The title controls armour health. This does not suppress other mods’ cuts.
+- **Rubber rounds** skip this mod’s trauma, severing and arterial bleed-out. With the head/heart damage hook active, the mod reads the most recent hit’s ammo. Otherwise it checks the shooter’s weapon, which can be less accurate after a weapon swap. The title still controls base damage and penetration.
+- **Shot Disarms** and **Near Miss Stumbles** are optional. They raise the native chances to at least 80% and 50% respectively for armed enemies fighting the player. The title still checks the hit and animation. The mod restores its changes when combat ends.
+- **Kill Audio** and **Kill Pulse** add an optional head/body sound and a 260 ms crimson flash to Kill Cam or seamless slow-mo. The flash yields to other script effects. Blood effects share a limit of 20 submissions per tick.
+
+Use PengVIn Mod Settings, the optional VISE menu, or `overkill.ini`. The new AI and camera effects default to off.
+
 ## What's New in 1.2.x
 
 - **Staged locational trauma & corpse shredding (`LocationalTrauma`, `AccumulativeDismember`):** Tracks cumulative damage across 6 body zones (head, torso, left/right arms, left/right legs). Hits progress from layered per-zone damage packs (with dual-side torso wound saturation) and two-layer micro-droplet exit blood splatters → mangled compound fractures and functional maiming → full limb severing from repeated hits, including point-blank shotgun/heavy torso-to-limb spillover and spreading under-body blood lakes on corpse mutilation.

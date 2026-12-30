@@ -81,7 +81,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.2.3 (Brutal Overkill, DI2 Trauma + Burn Duration)";
+inline constexpr const char* kVersion = "1.3.0 (Brutal Overkill)";
 
 namespace {
 
@@ -163,6 +163,11 @@ struct Config {
     bool arterial_bleeding = true;        // bone-attached arterial wounds, directional splatters, and blood trails
     bool functional_maiming = true;       // arm disarms/aim ruin, leg crippling/knockdowns, head prop knockoff/flinch
     bool mortal_hits_only = true;         // only head and heart kill instantly; other lethal hits drop to bleed-out
+    bool shot_disarms = false;
+    bool near_miss_stumbles = false;
+    bool armour_protection = true;
+    bool kill_pulse = false;
+    bool kill_audio = false;
     bool animal_dismember = true;         // animal attacks (gators, cougars, dogs) tear limbs on jaw release
     float gore_seconds = 120.f;           // seconds loose gore pieces (fingers/brain/skull/bones) remain on ground (0=vanilla)
     float bullet_impact_scale = 1.5f;     // multiplier on built-in bullet impact blood mist/spray (1.0..3.0)
@@ -837,6 +842,8 @@ bool has_explosive_blast(const vise::game::Fire& fire_api, const vise::Vec3& at,
     return false;
 }
 
+#include "kill_effects.hpp"
+
 namespace slowmo {
 // The game keeps a time scale per system (scripts, Focus and other slowdowns of its own) and runs at the slowest
 // of them, written to its current time scale. SET_TIME_SCALE sets only the scripts' one, so the kill cam stacks
@@ -1105,6 +1112,8 @@ void on_kill(const vise::NativeHandle& victim, const vise::NativeHandle& player,
         if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: %s kill, slow-mo not rolled (%.0f%%)", kKillNames[kind], roll_chance);
         return;
     }
+    if ((g_cfg.kill_audio || g_cfg.kill_pulse) && !g_inv.call<bool>(vise::natives::ANIMSCENE::_IS_CUTSCENE_PLAYING))
+        kill_effects::start(head);
     active = true;
     riding = other_slowmo;
     started = g_time;
@@ -1144,6 +1153,9 @@ void end()
 }
 void tick()
 {
+    if (kill_effects::sound_set >= 0 || kill_effects::modifier >= 0)
+        kill_effects::update(!g_inv.call<bool>(vise::natives::ANIMSCENE::_IS_CUTSCENE_PLAYING) &&
+                             !g_inv.call<bool>(vise::natives::CAMERA::IS_SCREEN_FADED_OUT));
     // With a writable near float, toggling is a 1-ns store with no Focus overlap; fallback keeps the 4 s hold.
     const bool need_fine = active && !riding;
     if (fine_time::rw_value) {
@@ -1176,6 +1188,7 @@ void tick()
 }
 void stop()
 {
+    kill_effects::update(false);
     release_cam();
     if (active && !riding) set_scale(1.f);
     active = false;
@@ -1274,17 +1287,26 @@ struct Fall {
 std::vector<Fall> g_falls;
 Rng g_rng{0xC0FFEEu};
 
+// Reserve room for other producers in the title's fixed 32-entry queue.
+int pool_budget = 0;
+inline bool reserve_pool()
+{
+    if (pool_budget <= 0) return false;
+    --pool_budget;
+    return true;
+}
+
 void spill(const vise::NativeHandle& ped, const vise::Vec3& at, bool whole, int parts)
 {
     if (!g_cfg.blood_pools) return;
-    g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOLS_FOR_PED, ped);
+    if (reserve_pool()) g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOLS_FOR_PED, ped);
     // more pools, spread wider, for bigger messes
     const int pools = whole ? g_cfg.blood_amount : (std::max)(1, g_cfg.blood_amount * (1 + parts) / 4);
     const float spread = whole ? 1.4f : .8f;
     for (int i = 0; i < pools; ++i) {
         const float a = g_rng.next() * 6.2831853f, r = spread * std::sqrt(g_rng.next());
         const vise::Vec3 p{at.x + std::cos(a) * r, at.y + std::sin(a) * r, at.z};
-        g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS, p);
+        if (reserve_pool()) g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS, p);
     }
 }
 
@@ -1504,7 +1526,7 @@ void bleed_tick()
                     const float h = g_inv.call<float>(vise::natives::ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND, b.ped);
                     const float a = g_rng.next() * 6.2831853f, r = .5f * g_rng.next();
                     const vise::Vec3 p{at.x + std::cos(a) * r, at.y + std::sin(a) * r, at.z - (std::isfinite(h) ? h : 0.f)};
-                    g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS, p);
+                    if (reserve_pool()) g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS, p);
                 }
                 // Engine-native blood drag trail as crawling/writhing peds move across the ground.
                 if (g_cfg.blood_pools && g_cfg.arterial_bleeding && g_time - b.last_trail >= 0.4) {
@@ -1971,7 +1993,11 @@ struct Grip {
     Hold holds[kHolds]{};
 };
 
+inline bool is_firearm_type(int t);
+#include "shot_reactions.hpp"
+
 struct Tracked {
+    reactions::Tuning tuning{};
     uint32_t id = 0;        // pool id incl. generation; 0 = slot unused
     vise::NativeHandle handle{};
     int32_t health = 0;
@@ -2007,6 +2033,16 @@ struct Tracked {
     trauma::PedTrauma tr{};
 };
 std::vector<Tracked> g_peds;
+
+void restore_reactions()
+{
+    for (auto& t : g_peds) {
+        if (!t.tuning.active()) continue;
+        if (t.handle.valid() && g_inv.call<bool>(vise::natives::ENTITY::DOES_ENTITY_EXIST, t.handle))
+            t.tuning.restore(t.handle);
+        else t.tuning = {};
+    }
+}
 int g_bursts = 0;
 uint32_t g_player_id = game::invalid_ped; // attacker credited for bursts
 double g_settle_until = 0;                // health changes are not damage until then (loading, reload after death)
@@ -2226,6 +2262,22 @@ Source hit_source(const vise::NativeHandle& ped, const vise::NativeHandle& playe
     }
     s.unarmed = who_ped && !who_animal && s.type == TOther && (s.hash == 0 || s.hash == kUnarmed);
     return s;
+}
+
+// Used on the script thread when no damage-request sample is available.
+bool rubber_in_use(const Source& src)
+{
+    using namespace vise::natives;
+    if (!src.by.valid() || !src.hash || !is_firearm_type(src.type) || src.is_melee ||
+        !g_inv.call<bool>(ENTITY::IS_ENTITY_A_PED, src.by)) return false;
+    if (vise::game::Weapon(g_inv).current_weapon(src.by) == src.hash) {
+        const auto object = g_inv.call<vise::NativeHandle>(WEAPON::GET_CURRENT_PED_WEAPON_ENTITY_INDEX, src.by, 0);
+        if (object.valid()) {
+            const auto ammo = g_inv.call<uint32_t>(WEAPON::_GET_CURRENT_AMMO_TYPE_OF_PED_WEAPON_OBJECT, src.by, object);
+            if (ammo) return mortal::rubber(ammo);
+        }
+    }
+    return mortal::rubber(g_inv.call<uint32_t>(WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON, src.by, src.hash));
 }
 
 inline int limb_group(int limb)
@@ -2686,13 +2738,17 @@ inline bool vital(uint32_t bone, uint32_t weapon)
 
 OVERKILL_MS_ABI float on_hit(uintptr_t ped, uintptr_t result, float health, float damage, uintptr_t hit)
 {
-    if (!kills(health, damage)) return damage;
+    if (!(damage > 0.f)) return damage;
     float counts = damage;
     g_inside.fetch_add(1, std::memory_order_acq_rel);
     const uintptr_t storage = g_storage.load(std::memory_order_acquire);
     const uint32_t stride = g_stride.load(std::memory_order_acquire);
     const uint64_t slot = storage && stride && ped >= storage ? (ped - storage) / stride : kSlots;
-    if (slot < kSlots && slots[slot].may.load(std::memory_order_acquire)) {
+    uint32_t ammo = 0;
+    if (slot < kSlots && rd(hit + 0x78, ammo)) {
+        slots[slot].ammo.store((uint64_t(os::tick_ms()) << 32) | ammo, std::memory_order_release);
+    }
+    if (kills(health, damage) && !rubber(ammo) && slot < kSlots && slots[slot].may.load(std::memory_order_acquire)) {
         uint64_t handle = 0;
         uint32_t weapon = 0;
         uint32_t bone = 0;
@@ -2744,7 +2800,10 @@ void enable()
 void disable()
 {
     if (!g_site.on) return;
-    for (Slot& s : slots) s.may.store(0, std::memory_order_release);
+    for (Slot& s : slots) {
+        s.may.store(0, std::memory_order_release);
+        s.ammo.store(0, std::memory_order_relaxed);
+    }
     native_gore::undo(g_site);
     os::sleep_ms(1);
     for (int i = 0; i < 100 && g_inside.load(std::memory_order_acquire) > 0; ++i) os::sleep_ms(1);
@@ -2845,7 +2904,11 @@ Blown blown_off(const vise::NativeHandle& ped, uint64_t cut, float hit, const Tu
 void scan()
 {
     game::Pool pool{};
-    if (!game::read_pool(pool)) return;
+    if (!game::read_pool(pool)) { restore_reactions(); return; }
+    if (g_peds.size() > pool.capacity) {
+        restore_reactions();
+        g_peds.resize(pool.capacity);
+    }
     if (g_peds.size() < pool.capacity) g_peds.resize(pool.capacity);
 
     const auto player = vise::game::Player::local(g_inv).ped_handle();
@@ -2854,6 +2917,11 @@ void scan()
         (player.valid() && g_inv.call<bool>(vise::natives::PED::IS_PED_DEAD_OR_DYING, player, true)))
         g_settle_until = g_time + 3.0;
     const bool settling = g_time < g_settle_until;
+    const bool reactions_enabled = (g_cfg.shot_disarms || g_cfg.near_miss_stumbles) && !settling &&
+        player.valid() && !g_inv.call<bool>(vise::natives::ANIMSCENE::_IS_CUTSCENE_PLAYING);
+    static bool had_reactions = false;
+    if (had_reactions && !reactions_enabled) restore_reactions();
+    had_reactions = reactions_enabled;
     const uint32_t now_ms = os::tick_ms();
     vise::NativeHandle partner{};
     vise::NativeHandle your_group{};
@@ -2864,7 +2932,7 @@ void scan()
     for (uint32_t i = 0; i < pool.capacity; ++i) {
         uint32_t id = 0;
         Tracked& t = g_peds[i];
-        if (!game::pool_id(pool, i, id)) { t.id = 0; t.handle = {}; t.burn = {}; mortal::forbid(i); continue; }
+        if (!game::pool_id(pool, i, id)) { t.id = 0; t.handle = {}; t.burn = {}; t.tuning = {}; mortal::forbid(i); continue; }
         void* ent = reinterpret_cast<void*>(pool.storage + i * uintptr_t(pool.stride));
         vise::NativeHandle h{};
         if (t.id != id) {
@@ -2886,16 +2954,23 @@ void scan()
         if (t.skip) { mortal::forbid(i); continue; }
         const bool all_gone = ((t.cut & game::burst_mask_clean) == game::burst_mask_clean) ||
                               ((t.cut & game::burst_mask) == game::burst_mask);
-        if (all_gone && t.dead_at > 0) { mortal::forbid(i); continue; }
+        if (all_gone && t.dead_at > 0) {
+            if (t.tuning.active() && t.handle.valid()) t.tuning.restore(t.handle);
+            mortal::forbid(i);
+            continue;
+        }
         if (!game::to_handle(ent, h)) continue;
         t.handle = h;
-        if (player.valid() && h.lo == player.lo && h.hi == player.hi) { g_player_id = id; t.skip = true; mortal::forbid(i); continue; }
+        if (player.valid() && h.lo == player.lo && h.hi == player.hi) { g_player_id = id; t.tuning.restore(h); t.skip = true; mortal::forbid(i); continue; }
 
         const int32_t now = g_inv.call<int32_t>(vise::natives::ENTITY::GET_ENTITY_HEALTH, h);
+        const uint32_t hit_ammo = mortal::take_ammo(i, os::tick_ms());
         const int32_t was_hp = t.health;
         int32_t drop = was_hp - now;
         const bool just_died = was_hp > 0 && now <= 0;
         const bool is_spared_now = spared(h, partner, your_group, now > 0);
+        if (reactions_enabled)
+            t.tuning.sync(h, player, now > 0 && !is_spared_now && !all_gone);
         if (just_died) {
             if (t.burn.active) {
                 t.burn.active = false;
@@ -2960,6 +3035,9 @@ void scan()
         const bool by_object = g_inv.call<bool>(vise::natives::ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_OBJECT, h);
         const Source src = hit_source(h, player, at, blast, by_vehicle, now <= 0 && !corpse);
         g_inv.invoke_void(vise::natives::ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, h);
+        // Prefer the actual hit over the shooter's loadout (which may have changed).
+        // Without the mortal hook, ask the inventory for this weapon's selected ammo.
+        if (mortal::rubber(hit_ammo) || (!hit_ammo && !blast && !by_vehicle && rubber_in_use(src))) continue;
         if (src.by_player) t.by_player = g_time;
         if (now > 0 && drop > 0) wounded(h, now); // follow-up hits can finish off writhing survivors
 
@@ -3077,6 +3155,16 @@ void scan()
         // Unarmed/blunt fistfights skip arterial blood & trauma buildup unless MeleeDismember is enabled.
         // Post-mortem shots (when PostMortem=true) also layer wound decals, exit splatters, blood lakes, and limb trauma.
         const trauma::Zone zone = part ? trauma::zone_of_limb(part->limb) : trauma::ZTorso;
+        const uint32_t armour = is_firearm_type(src.type) && !explosive && !src.is_melee
+            ? trauma::protected_zones(h, reinterpret_cast<uintptr_t>(ent)) : 0;
+        if (part && (armour & (1u << zone))) {
+            if (g_cfg.locational_trauma && (!corpse || g_cfg.post_mortem)) {
+                const float bruise = hit * trauma::buildup_scale(src.type, src.weapon) * .20f;
+                t.tr.dmg[zone] = (std::max)(t.tr.dmg[zone], (std::min)(.44f, t.tr.dmg[zone] + bruise));
+            }
+            if (burn_killed && now > 0) kill_now(h);
+            continue;
+        }
         const bool allow_trauma = g_cfg.locational_trauma && !is_molotov && (!blunt || g_cfg.melee_dismember);
         const bool heavy_weapon = src.type == TShotgun || src.type == TBlade || explosive ||
                                   (src.weapon >= 0 && (kWeapons[src.weapon].cls == PcFifty || kWeapons[src.weapon].cls == PcFull ||
@@ -3223,6 +3311,9 @@ void scan()
             }
         }
 
+        // A torso spillover may target a different, protected zone.
+        limbs = trauma::filter_cuts(limbs, armour);
+        if (!limbs) is_partial_cut = false;
         // Compose per-weapon Tune::chance with global DismemberChance (0..100%).
         const float combined_chance = tune.chance * std::clamp(g_cfg.dismember_chance, 0.f, 100.f);
         const bool rolled_off = limbs && combined_chance < 99.9f && g_rng.next() * 100.f >= combined_chance;
@@ -3385,6 +3476,11 @@ void read_config()
     g_cfg.arterial_bleeding = read_bool("ArterialBleeding", d.arterial_bleeding);
     g_cfg.functional_maiming = read_bool("FunctionalMaiming", d.functional_maiming);
     g_cfg.mortal_hits_only = read_bool("MortalHitsOnly", d.mortal_hits_only);
+    g_cfg.shot_disarms = read_bool("ShotDisarms", d.shot_disarms);
+    g_cfg.near_miss_stumbles = read_bool("NearMissStumbles", d.near_miss_stumbles);
+    g_cfg.armour_protection = read_bool("ArmourProtection", d.armour_protection);
+    g_cfg.kill_pulse = read_bool("KillPulse", d.kill_pulse);
+    g_cfg.kill_audio = read_bool("KillAudio", d.kill_audio);
     g_cfg.animal_dismember = read_bool("AnimalDismember", d.animal_dismember);
     g_cfg.gore_seconds = read_float("GoreSeconds", d.gore_seconds, 0.f, 600.f);
     g_cfg.bullet_impact_scale = read_float("BulletImpactScale", d.bullet_impact_scale, 1.f, 3.f);
@@ -3501,6 +3597,11 @@ template <class W> void emit_config(W&& w)
     w("ArterialBleeding", g_cfg.arterial_bleeding ? "true" : "false");
     w("FunctionalMaiming", g_cfg.functional_maiming ? "true" : "false");
     w("MortalHitsOnly", g_cfg.mortal_hits_only ? "true" : "false");
+    w("ShotDisarms", g_cfg.shot_disarms ? "true" : "false");
+    w("NearMissStumbles", g_cfg.near_miss_stumbles ? "true" : "false");
+    w("ArmourProtection", g_cfg.armour_protection ? "true" : "false");
+    w("KillPulse", g_cfg.kill_pulse ? "true" : "false");
+    w("KillAudio", g_cfg.kill_audio ? "true" : "false");
     w("AnimalDismember", g_cfg.animal_dismember ? "true" : "false");
     f("GoreSeconds", g_cfg.gore_seconds);
     f("BulletImpactScale", g_cfg.bullet_impact_scale);
@@ -3680,7 +3781,8 @@ namespace guide { bool available(); void open(); }
 namespace menu {
 enum Row { IniApply, IniAlwaysApply, IniStopAsking, Guide, Enabled, Dismemberment, MeleeDismember, BladeDismember,
            DismemberChance, ThresholdScale, LocationalTrauma, AccumulativeDismember, PartialLimbDamage,
-           ArterialBleeding, FunctionalMaiming, MortalHitsOnly, AnimalDismember, GoreSeconds, BulletImpactScale,
+           ArterialBleeding, FunctionalMaiming, MortalHitsOnly, ShotDisarms, NearMissStumbles, ArmourProtection, KillPulse, KillAudio,
+           AnimalDismember, GoreSeconds, BulletImpactScale,
            BurnSeconds, SeamlessSlowMo, SurviveSmall, SurviveLarge, Dying,
            Spare, SpareStory, Blood, Logging, IniMode,
            KillCam, CamRange, SlowSpeed, Cooldown, CamKind, CamFirst, CamLast = CamFirst + 5 * 5 - 1, CamMore, AdvLongFrom, AdvHold, AdvFreeze, AdvFly,
@@ -3784,6 +3886,11 @@ bool* flag(int row)
     case ArterialBleeding: return &g_cfg.arterial_bleeding;
     case FunctionalMaiming: return &g_cfg.functional_maiming;
     case MortalHitsOnly: return &g_cfg.mortal_hits_only;
+    case ShotDisarms: return &g_cfg.shot_disarms;
+    case NearMissStumbles: return &g_cfg.near_miss_stumbles;
+    case ArmourProtection: return &g_cfg.armour_protection;
+    case KillPulse: return &g_cfg.kill_pulse;
+    case KillAudio: return &g_cfg.kill_audio;
     case AnimalDismember: return &g_cfg.animal_dismember;
     case SeamlessSlowMo: return &g_cfg.seamless_slowmo;
     case TOwn: return &s_own;
@@ -3827,6 +3934,11 @@ std::array<std::string, Count> labels()
         l[FunctionalMaiming] = "   Functional maiming (disarms, crippling & flinches)";
     }
     l[MortalHitsOnly] = "Head & heart only instant kills";
+    l[ShotDisarms] = "Animated hand-shot disarms";
+    l[NearMissStumbles] = "Near-miss stumbles";
+    l[ArmourProtection] = "Armour absorbs trauma";
+    l[KillPulse] = "Crimson kill pulse";
+    l[KillAudio] = "Kill Cam impact audio";
     l[AnimalDismember] = "Animal attack dismemberment";
     if (g_cfg.gore_seconds > 0.f) std::snprintf(b, sizeof b, "Loose gore lifetime: %.0f s (press to change)", g_cfg.gore_seconds);
     else std::snprintf(b, sizeof b, "Loose gore lifetime: vanilla (press to change)");
@@ -3999,6 +4111,11 @@ const char* describe(int row)
     case ArterialBleeding: return "Attach bone-tracked arterial bleed wounds, directional exit blood splatters, and crawling blood drag trails.";
     case FunctionalMaiming: return "Heavy arm trauma disarms enemies and ruins aim; leg trauma cripples movement and extends knockdowns; head hits knock props off.";
     case MortalHitsOnly: return "Only head and heart shots kill instantly; other lethal shots drop victims alive to scream and bleed out.";
+    case ShotDisarms: return "Let armed enemies lose one-handed or last weapons when shot. Uses an 80false disarm chance.";
+    case NearMissStumbles: return "Give armed enemies a 50false chance to stumble when shot at. The title controls the cooldown.";
+    case ArmourProtection: return "Intact armour reduces firearm trauma on the covered zone and blocks fractures and severing there.";
+    case KillPulse: return "Brief red lens effect on Kill Cam and seamless slow-mo. Yields to existing grading.";
+    case KillAudio: return "Play the built-in head or body cue when Kill Cam or seamless slow-mo starts.";
     case AnimalDismember: return "Predators (alligators, cougars, dogs) tear off grabbed limbs when they shake or release.";
     case GoreSeconds: return "How long loose gore pieces (fingers, bones, skull, brain, eyes) remain on the ground before fading (0 = vanilla, up to 600 s).";
     case BulletImpactScale: return "Multiplier on the engine's bullet impact blood mist and spray scale (1.0x to 3.0x).";
@@ -4916,7 +5033,7 @@ inline void tick(double dt)
             }
         }
     }
-    if (g_deferring) return;
+    if (g_deferring) { restore_reactions(); kill_effects::update(false); return; }
     {
         const int pending_preset = g_pending_preset.exchange(-1, std::memory_order_acq_rel);
         if (pending_preset >= 0 && pending_preset <= 2) {
@@ -4932,6 +5049,7 @@ inline void tick(double dt)
     guide::tick();
 #endif
     if (!g_cfg.enabled || !game::available) {
+        restore_reactions();
         release_burn_all();
         mortal_hook::disable();
         loose_gore::stop();
@@ -4947,6 +5065,7 @@ inline void tick(double dt)
     trauma::sync_impact_scale(true);
     slowmo::tick();
     corpses::tick();
+    pool_budget = 20;
     aftermath_tick();
     scan();
     grip_tick();
@@ -4965,6 +5084,7 @@ inline bool kill_cam_running() { return g_started && !g_deferring && slowmo::act
 
 inline void stop()
 {
+    restore_reactions();
     release_burn_all();
     mortal_hook::disable();
     loose_gore::stop();

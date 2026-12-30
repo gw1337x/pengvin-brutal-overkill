@@ -18,12 +18,33 @@ constexpr float kLeft = 40.f;       // health left to bleed out from (less if th
 constexpr uint32_t kSlots = 2048;   // peds the game can hold at once
 
 struct Slot {
+    // Latest damage request's timestamp and ammo hash, published as one value.
+    std::atomic<uint64_t> ammo{0};
     std::atomic<uint32_t> may{0};     // may be spared
     std::atomic<uint32_t> first{0};   // when they first were (ms, never 0), or 0
     std::atomic<uint32_t> pending{0}; // spared since the scan last looked
     std::atomic<uint32_t> bone{0}, weapon{0}, judged{0};
 };
 inline Slot slots[kSlots];
+
+constexpr bool rubber(uint32_t ammo)
+{
+    // The damage request uses per-weapon definitions. Inventory natives can instead
+    // return the shared pistol, rifle, sniper and beanbag item IDs.
+    switch (ammo) {
+    case 0xC2A7045Au: case 0x30240037u: case 0x8328416Bu: case 0x3DF292D0u:
+    case 0x3EE9E34Bu: case 0x35D5873Du: case 0x89F1C0E4u:
+    case 0xBE7C7409u: case 0xC06E6970u: case 0xCEB9DB02u: return true;
+    default: return false;
+    }
+}
+
+inline uint32_t take_ammo(uint32_t slot, uint32_t ms)
+{
+    if (slot >= kSlots) return 0;
+    const uint64_t sample = slots[slot].ammo.exchange(0, std::memory_order_acq_rel);
+    return ms - uint32_t(sample >> 32) <= 250 ? uint32_t(sample) : 0;
+}
 
 inline bool kills(float health, float damage) { return health > 0.f && !(health - damage >= .0001f); }
 
@@ -46,6 +67,7 @@ inline void forget(uint32_t slot)
     if (slot >= kSlots) return;
     Slot& s = slots[slot];
     s.may.store(0, std::memory_order_release);
+    s.ammo.store(0, std::memory_order_relaxed);
     s.first.store(0, std::memory_order_relaxed);
     s.pending.store(0, std::memory_order_relaxed);
     s.judged.store(0, std::memory_order_relaxed);

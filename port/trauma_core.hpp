@@ -62,6 +62,55 @@ inline Zone zone_of_limb(int limb)
     return ZTorso;
 }
 
+
+// Slot order is outfit-dependent. Match each installed definition's bone to the
+// trauma zones rather than treating the zone enum as engine armour indices.
+inline int armour_zone(uint32_t bone)
+{
+    if (const auto* part = part_of(bone)) return zone_of_limb(part->limb);
+    switch (bone) {
+    case kBoneTagHead: return ZHead;
+    case kBoneTagSpine3: return ZTorso;
+    case kBoneTagLUpperArm: return ZLArm;
+    case kBoneTagRUpperArm: return ZRArm;
+    case kBoneTagLThigh: return ZLLeg;
+    case kBoneTagRThigh: return ZRLeg;
+    default: return -1;
+    }
+}
+
+inline uint32_t protected_zones(const vise::NativeHandle& h, uintptr_t entity)
+{
+    uint32_t mask = 0;
+#ifndef _WIN32
+    if (!g_cfg.armour_protection || pengvin::host->title_timestamp != 1794606036u) return 0;
+    uint32_t id = 0;
+    if (!rd(entity + 0x9c, id) || (id & 0x3e0000u) != 0x60000u) return 0;
+    for (int i = 0; i < 6; ++i) {
+        const float hp = g_inv.call<float>(vise::natives::PED::_GET_PED_ARMOUR_ON_BODY_PART, h, i);
+        if (!std::isfinite(hp) || hp <= 0.f) continue;
+        uint64_t slot = 0;
+        uintptr_t definition = 0;
+        uint32_t bone = 0;
+        if (os::call_game(g_base + 0x02B84B60, slot, id, i) && rd(slot + 0x10, definition) &&
+            rd(definition + 4, bone)) {
+            const int zone = armour_zone(bone);
+            if (zone >= 0) mask |= 1u << zone;
+        }
+    }
+#endif
+    return mask;
+}
+
+inline uint64_t filter_cuts(uint64_t cuts, uint32_t protected_mask)
+{
+    if (protected_mask && cuts) {
+        for (int i = game::Head; i <= game::RCalfPartial; ++i)
+            if (protected_mask & (1u << zone_of_limb(i))) cuts &= ~(1ull << i);
+    }
+    return cuts;
+}
+
 inline uint32_t pack_for_zone(Zone z, float roll)
 {
     switch (z) {
@@ -135,6 +184,7 @@ inline int head_bit_for(int wtype, int weapon_idx, bool blast)
 // Fixed-size static floor blood splatter (growRate = 0.0f so it does not consume an active growing pool slot).
 inline void static_splat(const vise::Vec3& floor_pos, float size)
 {
+    if (!reserve_pool()) return;
     const float s = std::clamp(size, 0.08f, 0.42f);
     // 1.0.2.1 ABI: 2 skipped padding slots between growRate (slot 4) and bool p5 (slot 7).
     g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS_WITH_PARAMS,
@@ -184,7 +234,7 @@ inline void corpse_blood_lake(const vise::NativeHandle& ped, PedTrauma& tr, cons
     const float a = g_rng.next() * 6.2831853f;
     const float r = 0.25f * g_rng.next();
     const vise::Vec3 p{body_pos.x + std::cos(a) * r, body_pos.y + std::sin(a) * r, floor_z};
-    g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS, p);
+    if (reserve_pool()) g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS, p);
 }
 
 // Attach or intensify the engine's live bone-tracked arterial bleeding wound on `ped`.
