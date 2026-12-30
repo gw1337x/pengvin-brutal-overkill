@@ -16,6 +16,7 @@ Locational trauma, gore, and dismemberment overhaul fork of [WinterMeat's Overki
 
 > **Compatibility:**
 > - Disable stock **Overkill** when using **Brutal Overkill** so the two don't run side by side.
+> - **Enhanced Gore coexistence (`1.2.1+`):** Reads original title bytes through PengVIn's `detours_more.original_bytes` so **Enhanced Gore**'s dismemberment detour never trips Brutal Overkill's signature check. Turn off **Enable dismemberment** (and keep **Block vanilla bullet cuts when off** disabled) in Brutal Overkill to let Enhanced Gore handle dents, guts, gibs, and dismemberment while keeping Brutal Overkill's seamless slow-mo, Kill Cam, functional maiming, arterial bleed/trails, and head & heart bleed-out.
 > - Pairs cleanly with standalone **Brutal Combat** for extended fistfights, melee hit-stop, ground-stabs, and continuing ground-and-pound (Brutal Overkill does not touch melee damage modifiers or melee disable flags).
 
 ## Install via PengVIn

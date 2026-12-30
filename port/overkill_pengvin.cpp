@@ -46,6 +46,7 @@ std::string g_ini_path;
 struct HostConfigIds {
     uint32_t enabled = 0;
     uint32_t dismemberment = 0;
+    uint32_t block_vanilla_cuts = 0;
     uint32_t melee_dismember = 0;
     uint32_t blade_dismember = 0;
     uint32_t weapon_preset = 0;
@@ -251,6 +252,7 @@ void on_bool_change(uintptr_t user, uint32_t, bool value)
     case 12: apply(overkill::g_cfg.seamless_slowmo, "SeamlessSlowMo"); break;
     case 18: apply(overkill::g_cfg.keep_corpses, "KeepCorpses"); break;
     case 19: apply(overkill::g_cfg.dismemberment, "Dismemberment"); break;
+    case 20: apply(overkill::g_cfg.block_vanilla_cuts, "BlockVanillaCuts"); break;
     case 22: apply(overkill::g_cfg.locational_trauma, "LocationalTrauma"); break;
     case 23: apply(overkill::g_cfg.accumulative_dismember, "AccumulativeDismember"); break;
     case 24: apply(overkill::g_cfg.partial_limb_damage, "PartialLimbDamage"); break;
@@ -342,6 +344,7 @@ void reconcile_host_config()
     const int base_preset = g_sync.get_int("WeaponPreset", 1);
     merge_b(g_cfg_ids.enabled, "Enabled", true, overkill::g_cfg.enabled);
     merge_b(g_cfg_ids.dismemberment, "Dismemberment", true, overkill::g_cfg.dismemberment);
+    merge_b(g_cfg_ids.block_vanilla_cuts, "BlockVanillaCuts", false, overkill::g_cfg.block_vanilla_cuts);
     merge_b(g_cfg_ids.melee_dismember, "MeleeDismember", false, overkill::g_cfg.melee_dismember);
     merge_b(g_cfg_ids.blade_dismember, "BladeDismember", true, overkill::g_cfg.blade_dismember);
     if (g_cfg_ids.weapon_preset && pv::host->config.get_choice) {
@@ -419,6 +422,7 @@ void push_host_config(const overkill::Config& before)
     };
     sync_b(g_cfg_ids.enabled, "Enabled", before.enabled, overkill::g_cfg.enabled);
     sync_b(g_cfg_ids.dismemberment, "Dismemberment", before.dismemberment, overkill::g_cfg.dismemberment);
+    sync_b(g_cfg_ids.block_vanilla_cuts, "BlockVanillaCuts", before.block_vanilla_cuts, overkill::g_cfg.block_vanilla_cuts);
     sync_b(g_cfg_ids.melee_dismember, "MeleeDismember", before.melee_dismember, overkill::g_cfg.melee_dismember);
     sync_b(g_cfg_ids.blade_dismember, "BladeDismember", before.blade_dismember, overkill::g_cfg.blade_dismember);
     if (g_cfg_ids.weapon_preset && before.weapon_preset != overkill::g_cfg.weapon_preset &&
@@ -475,7 +479,8 @@ void register_host_config(const pv::Host* host)
         return host->config.register_float(ctx, tv(key), tv(label), tv(desc), def, lo, hi, step, on_float_change, slot);
     };
     g_cfg_ids.enabled = reg_b("enabled", "Enable Brutal Overkill", "Master switch for dismemberment, locational trauma, bleed-out, and kill slow-mo.", true, 0);
-    g_cfg_ids.dismemberment = reg_b("dismemberment", "Enable dismemberment", "Turn off to disable limb/explosion dismemberment while keeping kill slow-mo.", true, 19);
+    g_cfg_ids.dismemberment = reg_b("dismemberment", "Enable dismemberment", "Turn off to let Enhanced Gore or other gore mods handle dismemberment while keeping slow-mo, maiming, and bleed-out.", true, 19);
+    g_cfg_ids.block_vanilla_cuts = reg_b("block_vanilla_cuts", "Block vanilla bullet cuts when off", "Only applies when Enable dismemberment is off. Keep off to let Enhanced Gore or other gore mods run untouched.", false, 20);
     g_cfg_ids.melee_dismember = reg_b("melee_dismember", "Blunt / pistol-whip dismemberment", "Off stops pistol-whips and punches from blowing off heads.", false, 10);
     g_cfg_ids.blade_dismember = reg_b("blade_dismember", "Blade dismemberment", "Allow knives and bladed weapons to sever limbs.", true, 11);
     if (host->config.register_choice) {

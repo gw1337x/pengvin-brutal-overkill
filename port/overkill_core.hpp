@@ -81,7 +81,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.2.0 (Brutal Overkill, Locational Trauma + Overkill 2.0 cherry-picks)";
+inline constexpr const char* kVersion = "1.2.1 (Brutal Overkill, Locational Trauma + Enhanced Gore coexistence)";
 
 namespace {
 
@@ -105,7 +105,8 @@ constexpr const char* kKillNames[5] = {"driving", "headshot", "gunshot", "explos
 
 struct Config {
     bool enabled = true;
-    bool dismemberment = true;   // master switch for limb/explosion dismemberment (off = kill slow-mo only)
+    bool dismemberment = true;   // master switch for limb/explosion dismemberment (off = kill slow-mo/maiming only)
+    bool block_vanilla_cuts = false; // when dismemberment is off: also block vanilla bullet cuts (keep off for Enhanced Gore)
     bool explosions = true;
     bool vehicles = true;
     bool gunshots = true;        // gunshots and any other cause
@@ -341,7 +342,7 @@ template <size_t N>
 bool matches(uintptr_t at, const uint8_t (&want)[N])
 {
     uint8_t got[N]{};
-    return safe_copy(got, reinterpret_cast<const void*>(at), N) && std::memcmp(got, want, N) == 0;
+    return os::safe_copy_original(got, at, N) && std::memcmp(got, want, N) == 0;
 }
 
 bool signatures_match(uintptr_t base)
@@ -2911,10 +2912,11 @@ void scan()
 
         // ---- Dead Island 2-inspired Locational Trauma Staging (Stage 1 -> Stage 2 -> Stage 3) ----
         // Unarmed/blunt fistfights skip arterial blood & trauma buildup unless MeleeDismember is enabled.
+        // Post-mortem shots (when PostMortem=true) also layer wound decals, exit splatters, and limb trauma.
         const trauma::Zone zone = part ? trauma::zone_of_limb(part->limb) : trauma::ZTorso;
         const bool allow_trauma = g_cfg.locational_trauma && !is_molotov && (!blunt || g_cfg.melee_dismember);
         bool accum_ready = false;
-        if (allow_trauma && !corpse) {
+        if (allow_trauma && (!corpse || g_cfg.post_mortem)) {
             const float build = hit * trauma::buildup_scale(src.type, src.weapon);
             t.tr.dmg[zone] = (std::min)(t.tr.dmg[zone] + build, 2.5f);
 
@@ -2938,9 +2940,11 @@ void scan()
             // Stage 2: bone-attached arterial bleeding + engine compound-fracture/mangled limb (15..22) + functional maiming.
             if (t.tr.dmg[zone] >= 0.45f) {
                 if (t.tr.stage[zone] < 2) t.tr.stage[zone] = 2;
-                const float bdelta = src.type == TBlade ? 0.45f : src.type == TShotgun ? 0.40f : 0.28f;
-                trauma::add_arterial_bleed(h, t.tr, zone, bdelta);
-                if (now > 0) trauma::apply_functional_maiming(h, t.tr, zone, bpos, blunt);
+                if (!corpse) {
+                    const float bdelta = src.type == TBlade ? 0.45f : src.type == TShotgun ? 0.40f : 0.28f;
+                    trauma::add_arterial_bleed(h, t.tr, zone, bdelta);
+                    if (now > 0) trauma::apply_functional_maiming(h, t.tr, zone, bpos, blunt);
+                }
             }
 
             // Stage 3 trigger: accumulated hits on the same limb can sever it even if no single hit cleared the 1-shot bar.
@@ -3146,6 +3150,7 @@ void read_config()
     const Config d{};
     g_cfg.enabled = read_bool("Enabled", d.enabled);
     g_cfg.dismemberment = read_bool("Dismemberment", d.dismemberment);
+    g_cfg.block_vanilla_cuts = read_bool("BlockVanillaCuts", d.block_vanilla_cuts);
     g_cfg.melee_dismember = read_bool("MeleeDismember", d.melee_dismember);
     g_cfg.blade_dismember = read_bool("BladeDismember", d.blade_dismember);
     {
@@ -3272,6 +3277,7 @@ template <class W> void emit_config(W&& w)
     auto f = [&](const char* k, float v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); w(k, b); };
     w("Enabled", g_cfg.enabled ? "true" : "false");
     w("Dismemberment", g_cfg.dismemberment ? "true" : "false");
+    w("BlockVanillaCuts", g_cfg.block_vanilla_cuts ? "true" : "false");
     w("MeleeDismember", g_cfg.melee_dismember ? "true" : "false");
     w("BladeDismember", g_cfg.blade_dismember ? "true" : "false");
     w("WeaponPreset", kPresetKeys[std::clamp(g_cfg.weapon_preset, 0, 2)]);
@@ -4665,10 +4671,11 @@ inline void tick(double dt)
     {
         // The game's own gore switches follow Enabled/Dismemberment on the game thread:
         //  - Enabled && Dismemberment: unlock FullLimbs / PostMortem and hold gunshot roll at near-zero so our tuning rules.
-        //  - Enabled && !Dismemberment: block the game's own bullet & forced cuts cleanly too.
-        //  - !Enabled (or deferring): restore all stock bytes.
+        //  - Enabled && !Dismemberment && BlockVanillaCuts: block the game's own bullet & forced cuts too.
+        //  - Enabled && !Dismemberment && !BlockVanillaCuts (or !Enabled / deferring): restore stock bytes so external
+        //    gore mods (e.g. Enhanced Gore) run completely unhindered.
         const NativeGoreMode want = (!g_deferring && g_cfg.enabled && game::available)
-                                        ? (g_cfg.dismemberment ? NgEnable : NgBlock)
+                                        ? (g_cfg.dismemberment ? NgEnable : (g_cfg.block_vanilla_cuts ? NgBlock : NgOff))
                                         : NgOff;
         const bool changed = want != g_ng_mode ||
                              (want == NgEnable && (g_ng_chance != bullet_roll() || g_ng_limbs != g_cfg.full_limbs || g_ng_late != g_cfg.post_mortem));

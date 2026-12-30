@@ -107,6 +107,22 @@ inline bool safe_copy(void* dst, const void* src, size_t n)
     return host->memory.read(reinterpret_cast<uintptr_t>(src), static_cast<uint8_t*>(dst), n);
 }
 
+// Reads relocated original title bytes from disk via PengVIn ABI v1.6 detours_more.original_bytes when available,
+// so build-signature checks still pass if another mod (e.g. Enhanced Gore) detours the same function prologue.
+inline bool safe_copy_original(void* dst, uintptr_t at, size_t n)
+{
+    struct DetoursMore {
+        uintptr_t ctx;
+        bool (*original_bytes)(uintptr_t ctx, uintptr_t target, uint8_t* out, size_t len);
+    };
+    constexpr size_t kDetoursMoreOffset = 1560;
+    if (host && host->size >= kDetoursMoreOffset + sizeof(DetoursMore)) {
+        const auto* dm = reinterpret_cast<const DetoursMore*>(reinterpret_cast<const uint8_t*>(host) + kDetoursMoreOffset);
+        if (dm->original_bytes && dm->original_bytes(dm->ctx, at, static_cast<uint8_t*>(dst), n)) return true;
+    }
+    return safe_copy(dst, reinterpret_cast<const void*>(at), n);
+}
+
 inline bool safe_write(uintptr_t at, const void* src, size_t n)
 {
     return host->memory.write(at, static_cast<const uint8_t*>(src), n);

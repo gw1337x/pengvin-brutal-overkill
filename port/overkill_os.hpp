@@ -28,6 +28,11 @@ inline bool safe_copy(void* dst, const void* src, size_t n)
     }
 }
 
+inline bool safe_copy_original(void* dst, uintptr_t at, size_t n)
+{
+    return safe_copy(dst, reinterpret_cast<const void*>(at), n);
+}
+
 inline bool safe_write(uintptr_t at, const void* src, size_t n)
 {
     __try {
