@@ -81,7 +81,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.2.2 (Brutal Overkill, DI2 Trauma + Enhanced Gore coexistence)";
+inline constexpr const char* kVersion = "1.2.3 (Brutal Overkill, DI2 Trauma + Burn Duration)";
 
 namespace {
 
@@ -91,6 +91,7 @@ vise::Host g_host{nullptr};
 vise::game::NativeInvoker g_inv;
 uintptr_t g_base = 0;
 double g_time = 0;
+double g_last_dt = 0.016;
 char g_ini[os::kPathMax] = {};
 const char* g_section = "overkill"; // ini section read and written: the live settings, or a preset
 
@@ -115,6 +116,7 @@ struct Config {
     float burst_radius = 3.f;     // explosion this close = direct hit, whole body goes
     bool fatal_cuts = true;     // head or burst: instant death; leg: drop and bleed out
     float bleed_seconds = 15.f; // how long someone who lost a leg takes to bleed out
+    float burn_seconds = 8.f;   // burn death duration in seconds (0 = vanilla ~3-4 s, max 13 s engine cap)
     bool blood_pools = true;    // pool blood on the floor where bodies land
     int blood_amount = 6;       // pools per whole-body burst (limb cuts get fewer)
     bool dying = true;          // maimed or badly hurt peds go down into the game's dying state (crawl, bleed out)
@@ -1413,8 +1415,11 @@ void enter_dying(const vise::NativeHandle& ped, bool survive = false)
     g_inv.invoke_void(FAKE_SET_PED_LOCO_INJURED, ped, true, 1.0f);
 }
 
+void release_burn_for_ped(const vise::NativeHandle& ped);
+
 void start_bleeding(const vise::NativeHandle& ped, const char* why, bool survive = false, int severity = 3)
 {
+    release_burn_for_ped(ped);
     for (auto& b : g_bleeders)
         if (b.ped.lo == ped.lo && b.ped.hi == ped.hi) {
             if (b.severity < 4) b.cries = 0;
@@ -1990,6 +1995,14 @@ struct Tracked {
     float maul_share = 0.f;
     bool left_alone = false;
     float veh_dmg = 0.f;
+    struct Burn {
+        bool active = false;
+        bool finished = false;
+        double start = 0.0;
+        double next_reignite = 0.0;
+        int32_t orig_max = 0;
+        int32_t real_hp = 0;
+    } burn{};
     Grip grip{};
     trauma::PedTrauma tr{};
 };
@@ -1997,6 +2010,122 @@ std::vector<Tracked> g_peds;
 int g_bursts = 0;
 uint32_t g_player_id = game::invalid_ped; // attacker credited for bursts
 double g_settle_until = 0;                // health changes are not damage until then (loading, reload after death)
+
+constexpr int32_t kBurnBuffer = 500;
+constexpr float kBurnMaxSeconds = 13.f; // 1.0.2.1 fire task enforces a hard 13.00 s kill timer
+
+void release_burn(Tracked& t, const vise::NativeHandle& h, bool restore_hp = true)
+{
+    if (!t.burn.active) return;
+    t.burn.active = false;
+    if (!h.valid() || !g_inv.call<bool>(vise::natives::ENTITY::DOES_ENTITY_EXIST, h)) return;
+    const int32_t orig_max = (std::max)(t.burn.orig_max, int32_t(1));
+    g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_MAX_HEALTH, h, orig_max);
+    if (restore_hp) {
+        const int32_t cur = g_inv.call<int32_t>(vise::natives::ENTITY::GET_ENTITY_HEALTH, h);
+        if (cur > 0) {
+            const int32_t restored = std::clamp(t.burn.real_hp, int32_t(1), orig_max);
+            g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_HEALTH, h, restored, vise::NativeHandle{}, false, false);
+            t.health = restored;
+        }
+    }
+}
+
+void release_burn_for_ped(const vise::NativeHandle& ped)
+{
+    if (!ped.valid()) return;
+    for (auto& t : g_peds) {
+        if (t.burn.active && t.handle.lo == ped.lo && t.handle.hi == ped.hi) {
+            release_burn(t, ped, true);
+            t.burn.finished = true;
+            return;
+        }
+    }
+}
+
+void release_burn_all()
+{
+    for (auto& t : g_peds) {
+        if (t.burn.active) {
+            release_burn(t, t.handle, true);
+            t.burn.finished = false;
+        }
+    }
+}
+
+enum class BurnStep { Normal, JustIgnited, Killed };
+
+BurnStep burn_tick_ped(Tracked& t, const vise::NativeHandle& h, int32_t now, int32_t drop, bool settling, bool is_spared_now)
+{
+    if (now <= 0) {
+        if (t.burn.active) {
+            t.burn.active = false;
+            t.burn.finished = true;
+        }
+        return BurnStep::Normal;
+    }
+    const float target_secs = std::clamp(g_cfg.burn_seconds, 0.f, kBurnMaxSeconds);
+    if (t.burn.active) {
+        if (target_secs <= 0.f || is_spared_now || is_bleeding(h)) {
+            release_burn(t, h, true);
+            t.burn.finished = target_secs > 0.f;
+            return BurnStep::Normal;
+        }
+        if (g_inv.call<bool>(vise::natives::ENTITY::IS_ENTITY_IN_WATER, h)) {
+            release_burn(t, h, true);
+            t.burn.finished = false;
+            return BurnStep::Normal;
+        }
+        const double elapsed = g_time - t.burn.start;
+        if (elapsed >= double(target_secs)) {
+            release_burn(t, h, false);
+            t.burn.finished = true;
+            if (g_cfg.partial_limb_damage)
+                g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_RENDER_SCORCHED, h, true);
+            kill_now(h);
+            if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: burn duration elapsed (%.1fs) -> killed", elapsed);
+            return BurnStep::Killed;
+        }
+        t.tr.scorched = true;
+        const bool on_fire = g_inv.call<bool>(vise::natives::FIRE::IS_ENTITY_ON_FIRE, h);
+        if (!on_fire && g_time >= t.burn.next_reignite) {
+            g_inv.invoke_void(vise::natives::FIRE::START_ENTITY_FIRE, h, 0.f, int32_t(0), int32_t(0));
+            t.burn.next_reignite = g_time + 0.5;
+        }
+        const int32_t target_hp = (std::max)(t.burn.real_hp, int32_t(1)) + kBurnBuffer;
+        const int32_t fire_tick_cap = (std::max)(int32_t(12), int32_t(70.0 * g_last_dt));
+        if ((drop < fire_tick_cap && now < target_hp - 50) || now < kBurnBuffer / 2) {
+            g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_HEALTH, h, target_hp, vise::NativeHandle{}, false, false);
+            t.health = target_hp;
+        }
+        return BurnStep::Normal;
+    }
+    if (target_secs <= 0.f || t.burn.finished || settling || g_time - t.seen_at < 3.0 || is_spared_now || is_bleeding(h))
+        return BurnStep::Normal;
+    const bool on_fire = g_inv.call<bool>(vise::natives::FIRE::IS_ENTITY_ON_FIRE, h);
+    const bool fire_dmg = !on_fire && drop > 0 &&
+                          g_inv.call<bool>(vise::natives::FIRE::_IS_ENTITY_BEING_DAMAGED_BY_FIRE, h);
+    if (!on_fire && !fire_dmg) return BurnStep::Normal;
+    if (g_inv.call<bool>(vise::natives::ENTITY::IS_ENTITY_IN_WATER, h)) return BurnStep::Normal;
+    const int32_t orig_max = (std::max)(t.max_health > 0 ? t.max_health : int32_t(100), now);
+    if (orig_max > 100000) return BurnStep::Normal;
+    t.max_health = orig_max;
+    t.burn.active = true;
+    t.burn.start = g_time;
+    t.burn.next_reignite = g_time + 0.5;
+    t.burn.orig_max = orig_max;
+    t.burn.real_hp = (std::max)(now, int32_t(1));
+    const int32_t buf_max = orig_max + kBurnBuffer;
+    const int32_t buf_hp = t.burn.real_hp + kBurnBuffer;
+    g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_MAX_HEALTH, h, buf_max);
+    g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_HEALTH, h, buf_hp, vise::NativeHandle{}, false, false);
+    t.health = buf_hp;
+    t.tr.scorched = true;
+    if (g_cfg.log)
+        logf(VISE_LOG_INFO, "overkill: burn duration started (%.1fs, hp=%d/%d, buffered=%d)",
+             target_secs, t.burn.real_hp, orig_max, buf_hp);
+    return BurnStep::JustIgnited;
+}
 
 // Story characters: the game's persistent characters (its named cast), and living undamageable peds.
 // (Dead peds are often marked undamageable by the engine; do not block post-mortem cuts on them.)
@@ -2735,7 +2864,7 @@ void scan()
     for (uint32_t i = 0; i < pool.capacity; ++i) {
         uint32_t id = 0;
         Tracked& t = g_peds[i];
-        if (!game::pool_id(pool, i, id)) { t.id = 0; t.handle = {}; mortal::forbid(i); continue; }
+        if (!game::pool_id(pool, i, id)) { t.id = 0; t.handle = {}; t.burn = {}; mortal::forbid(i); continue; }
         void* ent = reinterpret_cast<void*>(pool.storage + i * uintptr_t(pool.stride));
         vise::NativeHandle h{};
         if (t.id != id) {
@@ -2768,6 +2897,10 @@ void scan()
         const bool just_died = was_hp > 0 && now <= 0;
         const bool is_spared_now = spared(h, partner, your_group, now > 0);
         if (just_died) {
+            if (t.burn.active) {
+                t.burn.active = false;
+                t.burn.finished = true;
+            }
             uint32_t kb = 0;
             const BonePart* kp = hit_part(h, kb);
             const bool headshot = (t.cut & kHeadMask) != 0 || (kp && (kp->limb == game::Head || kp->limb == game::HeadBlast));
@@ -2779,14 +2912,17 @@ void scan()
         }
         if (now > 0) t.dead_at = 0;
         t.health = now;
+        if (t.max_health <= 0) t.max_health = (std::max)(now, 1);
+
+        const BurnStep burn_step = burn_tick_ped(t, h, now, drop, settling, is_spared_now);
         // Tell mortal_hook whether this ped may be spared from non-head/non-heart instant death.
-        const bool may_spare = g_cfg.mortal_hits_only && g_cfg.fatal_cuts && g_cfg.dying &&
+        const bool may_spare = g_cfg.mortal_hits_only && g_cfg.fatal_cuts && g_cfg.dying && !t.burn.active &&
                                !settling && g_time - t.seen_at >= 3.0 && now > 0 && !is_spared_now;
         mortal::allow(i, may_spare, is_bleeding(h), now_ms);
         const bool spared_mortal = mortal::take(i);
+        if (burn_step == BurnStep::Killed) continue;
 
         if (all_gone) continue;
-        if (t.max_health <= 0) t.max_health = (std::max)(now, 1);
 
         bool corpse = false;
         if (drop <= 0 && !spared_mortal) {
@@ -2876,6 +3012,32 @@ void scan()
             has_explosive_blast(fire_api, at, g_cfg.burst_radius, direct_molotov);
         const bool on_fire = g_inv.call<bool>(vise::natives::FIRE::IS_ENTITY_ON_FIRE, h);
         if (on_fire) t.tr.scorched = true;
+
+        // Ignore small ongoing fire ticks while burning so switching weapons after throwing a Molotov
+        // never triggers bogus gunshot trauma or dismemberment.
+        const int32_t fire_tick_cap = (std::max)(int32_t(12), int32_t(70.0 * g_last_dt));
+        if ((t.burn.active || on_fire) && now > 0 && !corpse && !blast && !by_vehicle && drop < fire_tick_cap &&
+            g_inv.call<bool>(vise::natives::FIRE::_IS_ENTITY_BEING_DAMAGED_BY_FIRE, h)) {
+            continue;
+        }
+
+        // Track real non-fire damage against burn-buffered peds so shooting/running over/exploding them still kills naturally.
+        bool burn_killed = false;
+        if (t.burn.active && burn_step != BurnStep::JustIgnited && now > 0 && !corpse && !is_molotov) {
+            const bool real_hit = drop >= fire_tick_cap &&
+                                  (blast || by_vehicle || explosive ||
+                                   (by_ped && !molotov_near &&
+                                    (is_firearm_type(src.type) || src.type == TBlade || src.type == TBlunt || src.unarmed)));
+            if (real_hit) {
+                t.burn.real_hp -= drop;
+                if (t.burn.real_hp <= 0) {
+                    release_burn(t, h, false);
+                    t.burn.finished = true;
+                    burn_killed = true;
+                    if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: burning ped finished by non-fire hit (%d dmg)", drop);
+                }
+            }
+        }
 
         // Animal attack hits: defer limb cuts until the animal lets go in grip_tick().
         if (src.type == TAnimal && g_cfg.animal_dismember && src.by.valid()) {
@@ -3098,9 +3260,11 @@ void scan()
                      by, drop, t.max_health, part ? part->name : "unknown part", hit * 100.f, t.tr.dmg[zone] * 100.f, needs,
                      rolled_off ? "rolled off" : wanted ? "already gone" : spared_mortal ? "mortal hit -> bleed-out" : hurt ? "badly hurt" : "left intact");
             }
-            if (hurt && now > 0 && g_cfg.fatal_cuts && g_cfg.dying) {
+            if (hurt && now > 0 && g_cfg.fatal_cuts && g_cfg.dying && !burn_killed) {
                 start_bleeding(h, spared_mortal ? "mortal hit" : "badly hurt", false, spared_mortal ? 3 : 2);
                 if (g_cfg.arterial_bleeding) trauma::add_arterial_bleed(h, t.tr, zone, 0.55f);
+            } else if (burn_killed && now > 0) {
+                kill_now(h);
             }
             continue;
         }
@@ -3129,7 +3293,7 @@ void scan()
                 t.cut |= limbs;
                 t.tr.stage[zone] = 3;
                 ++g_bursts;
-                queue_aftermath(h, limbs, whole, now > 0);
+                queue_aftermath(h, limbs, whole, now > 0 && !burn_killed);
                 if (g_cfg.arterial_bleeding && !corpse && !whole && !(limbs & kHeadMask))
                     trauma::add_arterial_bleed(h, t.tr, zone, 0.85f);
                 if (g_cfg.blood_pools) {
@@ -3140,6 +3304,7 @@ void scan()
                     g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_RENDER_SCORCHED, h, true);
             }
         }
+        if (burn_killed && now > 0) kill_now(h);
         if (g_cfg.log)
             logf(result >= 0 ? VISE_LOG_INFO : VISE_LOG_WARN, "overkill: %s took %d of %d health (%.0f%% counted, bone 0x%08X) -> %s %s: %s",
                  by, drop, t.max_health, hit * 100.f, raw_bone, what,
@@ -3233,6 +3398,7 @@ void read_config()
     g_cfg.burst_radius = read_float("DirectBlastRadius", 3.f, 0.f, 50.f);
     g_cfg.fatal_cuts = read_bool("FatalCuts", true);
     g_cfg.bleed_seconds = read_float("BleedOutSeconds", 15.f, 2.f, 120.f);
+    g_cfg.burn_seconds = read_float("BurnSeconds", d.burn_seconds, 0.f, kBurnMaxSeconds);
     g_cfg.blood_pools = read_bool("BloodPools", true);
     g_cfg.blood_amount = int(read_float("BloodAmount", 6.f, 1.f, 20.f));
     g_cfg.dying = read_bool("DyingState", true);
@@ -3347,6 +3513,7 @@ template <class W> void emit_config(W&& w)
     f("DirectBlastRadius", g_cfg.burst_radius);
     w("FatalCuts", g_cfg.fatal_cuts ? "true" : "false");
     f("BleedOutSeconds", g_cfg.bleed_seconds);
+    f("BurnSeconds", g_cfg.burn_seconds);
     w("BloodPools", g_cfg.blood_pools ? "true" : "false");
     { char b[16]; std::snprintf(b, sizeof b, "%d", g_cfg.blood_amount); w("BloodAmount", b); }
     w("DyingState", g_cfg.dying ? "true" : "false");
@@ -3514,7 +3681,7 @@ namespace menu {
 enum Row { IniApply, IniAlwaysApply, IniStopAsking, Guide, Enabled, Dismemberment, MeleeDismember, BladeDismember,
            DismemberChance, ThresholdScale, LocationalTrauma, AccumulativeDismember, PartialLimbDamage,
            ArterialBleeding, FunctionalMaiming, MortalHitsOnly, AnimalDismember, GoreSeconds, BulletImpactScale,
-           SeamlessSlowMo, SurviveSmall, SurviveLarge, Dying,
+           BurnSeconds, SeamlessSlowMo, SurviveSmall, SurviveLarge, Dying,
            Spare, SpareStory, Blood, Logging, IniMode,
            KillCam, CamRange, SlowSpeed, Cooldown, CamKind, CamFirst, CamLast = CamFirst + 5 * 5 - 1, CamMore, AdvLongFrom, AdvHold, AdvFreeze, AdvFly,
            TMode, TType, TWeapon, TOwn, TCut, TPartFirst, TPartLast = TPartFirst + kTuneParts - 1, TFallTo, TFallFrom, TFallMin,
@@ -3666,6 +3833,9 @@ std::array<std::string, Count> labels()
     l[GoreSeconds] = b;
     std::snprintf(b, sizeof b, "Bullet impact blood scale: %.2gx (press to change)", g_cfg.bullet_impact_scale);
     l[BulletImpactScale] = b;
+    if (g_cfg.burn_seconds > 0.f) std::snprintf(b, sizeof b, "Burn death duration: %.0f s (press to change)", g_cfg.burn_seconds);
+    else std::snprintf(b, sizeof b, "Burn death duration: vanilla (press to change)");
+    l[BurnSeconds] = b;
     l[SeamlessSlowMo] = "Seamless kill slow-mo (when Kill cam is off)";
     l[Dying] = "Maimed peds crawl and die slowly";
     std::snprintf(b, sizeof b, "   Lose a hand or a foot: %.0f%% live on, writhing (press to change)", g_cfg.survive_small);
@@ -3832,6 +4002,7 @@ const char* describe(int row)
     case AnimalDismember: return "Predators (alligators, cougars, dogs) tear off grabbed limbs when they shake or release.";
     case GoreSeconds: return "How long loose gore pieces (fingers, bones, skull, brain, eyes) remain on the ground before fading (0 = vanilla, up to 600 s).";
     case BulletImpactScale: return "Multiplier on the engine's bullet impact blood mist and spray scale (1.0x to 3.0x).";
+    case BurnSeconds: return "Seconds burning NPCs stay alive before dying while preserving fire panic AI (0 = vanilla ~3-4 s, max 13 s engine cap).";
     case SeamlessSlowMo: return "Smooth kill slow motion without moving your camera while Kill cam is off.";
     case TMode: return "Simple: one tuning for all weapons. By weapon type: per weapon class. By weapon: per type plus individual weapon overrides. Settings in each mode are preserved when switching.";
     case TType: return "The weapon type to show and change below. Types are the game's own weapon groups; SMGs are split into compact (one-handed) and full-size. Explosions, Vehicles and Fists cover hits with no listed weapon.";
@@ -3981,6 +4152,10 @@ void tick()
         }
         else if (row == BulletImpactScale) {
             cycle(g_cfg.bullet_impact_scale, {1.f, 1.25f, 1.5f, 1.75f, 2.f, 2.5f, 3.f});
+        }
+        else if (row == BurnSeconds) {
+            if (g_cfg.burn_seconds >= 12.9f) g_cfg.burn_seconds = 0.f;
+            else cycle(g_cfg.burn_seconds, {0.f, 4.f, 6.f, 8.f, 10.f, 12.f, 13.f});
         }
         else if (row == DismemberChance) {
             cycle(g_cfg.dismember_chance, {0.f, 10.f, 25.f, 50.f, 75.f, 90.f, 100.f});
@@ -4692,6 +4867,7 @@ inline void tick(double dt)
 {
     if (!g_started) return;
     g_time += dt;
+    if (std::isfinite(dt) && dt > 0.0) g_last_dt = std::clamp(dt, 0.001, 0.5);
     if (g_bundled && g_time >= g_defer_check) {
         // one copy runs: the standalone plugin if loaded, else the first bundled copy to claim it
         g_defer_check = g_time + 1;
@@ -4756,6 +4932,7 @@ inline void tick(double dt)
     guide::tick();
 #endif
     if (!g_cfg.enabled || !game::available) {
+        release_burn_all();
         mortal_hook::disable();
         loose_gore::stop();
         trauma::sync_impact_scale(false);
@@ -4788,6 +4965,7 @@ inline bool kill_cam_running() { return g_started && !g_deferring && slowmo::act
 
 inline void stop()
 {
+    release_burn_all();
     mortal_hook::disable();
     loose_gore::stop();
     trauma::sync_impact_scale(false);

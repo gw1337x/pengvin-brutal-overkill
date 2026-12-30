@@ -80,6 +80,7 @@ struct HostConfigIds {
     uint32_t spare_story = 0;
     uint32_t explosion_radius = 0;
     uint32_t bleed_out_seconds = 0;
+    uint32_t burn_seconds = 0;
     uint32_t killcam_range = 0;
     uint32_t logging = 0;
 } g_cfg_ids;
@@ -298,6 +299,7 @@ void on_float_change(uintptr_t user, uint32_t, double value)
     case 19: apply(overkill::g_cfg.max_corpses, "MaxCorpses", 1.0, 32.0); break;
     case 20: apply(overkill::g_cfg.gore_seconds, "GoreSeconds", 0.0, 600.0); break;
     case 21: apply(overkill::g_cfg.bullet_impact_scale, "BulletImpactScale", 1.0, 3.0); break;
+    case 22: apply(overkill::g_cfg.burn_seconds, "BurnSeconds", 0.0, 13.0); break;
     default: break;
     }
 }
@@ -396,6 +398,7 @@ void reconcile_host_config()
     merge_f(g_cfg_ids.max_corpses, "MaxCorpses", 24.0f, 1.0, 32.0, overkill::g_cfg.max_corpses);
     merge_f(g_cfg_ids.explosion_radius, "ExplosionRadius", 8.0f, 1.0, 50.0, overkill::g_cfg.explosion_radius);
     merge_f(g_cfg_ids.bleed_out_seconds, "BleedOutSeconds", 15.0f, 2.0, 120.0, overkill::g_cfg.bleed_seconds);
+    merge_f(g_cfg_ids.burn_seconds, "BurnSeconds", 8.0f, 0.0, 13.0, overkill::g_cfg.burn_seconds);
     merge_f(g_cfg_ids.killcam_range, "KillCamRange", 60.0f, 10.0, 2000.0, overkill::g_cfg.killcam_range);
     g_sync.flush();
 }
@@ -463,6 +466,7 @@ void push_host_config(const overkill::Config& before)
     sync_f(g_cfg_ids.max_corpses, "MaxCorpses", before.max_corpses, overkill::g_cfg.max_corpses, 1.0, 32.0);
     sync_f(g_cfg_ids.explosion_radius, "ExplosionRadius", before.explosion_radius, overkill::g_cfg.explosion_radius, 1.0, 50.0);
     sync_f(g_cfg_ids.bleed_out_seconds, "BleedOutSeconds", before.bleed_seconds, overkill::g_cfg.bleed_seconds, 2.0, 120.0);
+    sync_f(g_cfg_ids.burn_seconds, "BurnSeconds", before.burn_seconds, overkill::g_cfg.burn_seconds, 0.0, 13.0);
     sync_f(g_cfg_ids.killcam_range, "KillCamRange", before.killcam_range, overkill::g_cfg.killcam_range, 10.0, 2000.0);
     g_sync.flush();
 }
@@ -520,6 +524,7 @@ void register_host_config(const pv::Host* host)
     g_cfg_ids.spare_story = reg_b("spare_story", "Spare story characters", "Protect persistent story characters.", true, 8);
     g_cfg_ids.explosion_radius = reg_f("explosion_radius", "Explosion radius (m)", "Max distance in metres for explosion dismemberment.", 8.0, 1.0, 50.0, 0.5, 0);
     g_cfg_ids.bleed_out_seconds = reg_f("bleed_out_seconds", "Bleed-out duration (s)", "Seconds a maimed ped takes to bleed out.", 15.0, 2.0, 120.0, 1.0, 1);
+    g_cfg_ids.burn_seconds = reg_f("burn_seconds", "Burn death duration (s)", "Seconds burning NPCs stay alive before dying (0 = vanilla ~3-4 s, max 13 s engine cap).", 8.0, 0.0, 13.0, 1.0, 22);
     g_cfg_ids.killcam_range = reg_f("killcam_range", "Slow-mo / Kill Cam range (m)", "Max distance for driving, explosion, and bleed-out slow-mo.", 60.0, 10.0, 2000.0, 5.0, 2);
     g_cfg_ids.logging = reg_b("logging", "Verbose logging", "Log cuts, slow-mo, and bleed-outs to the mod log.", false, 9);
 }
