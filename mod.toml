@@ -1,6 +1,6 @@
 name = "Brutal Overkill"
-version = "1.1.8"
+version = "1.2.0"
 author = "WinterMeat, Brutal fork by gw1337x"
-description = "Configurable dismemberment (no pistol-whip head explosions), realistic weapon presets, and seamless kill slow-mo with live PengVIn settings."
+description = "Locational trauma & gore overhaul: staged per-zone wounds, compound fractures, arterial bleeding, functional maiming, head & heart instant kills, directional dismemberment, and seamless kill slow-mo."
 library = "libbrutal_overkill.so"
 enabled = false

@@ -1,17 +1,21 @@
 # Brutal Overkill (PengVIn)
 
-Configurable gore and dismemberment overhaul fork of [WinterMeat's Overkill VI](https://github.com/WinterMeat/OverkillVI) (GPL-3.0) built for PengVIn — fixes pistol-whip head explosions and adds live dismemberment/damage tuning, realistic caliber presets, and seamless kill slow-motion.
+Locational trauma, gore, and dismemberment overhaul fork of [WinterMeat's Overkill](https://github.com/WinterMeat/OverkillVI) (GPL-3.0) built for PengVIn — combines staged per-zone wounds, compound limb fractures, arterial bleeding, functional maiming, head & heart only instant kills, directional limb physics, and seamless kill slow-motion with live PengVIn Mod Settings.
 
-## What's New Over Overkill VI
+## What's New in 1.2.0
 
-- **No accidental pistol-whip or Molotov head explosions:** melee strikes with a firearm are treated as blunt melee, Molotov shatters are excluded from explosive dismemberment, and blunt/unarmed dismemberment is off by default. Unarmed/blunt fistfights also never trigger lethal arterial bleed-out trails.
-- **Live dismemberment & damage controls:** toggle **Enable dismemberment** on or off independently, switch between the default weapon tuning and **Realistic caliber preset** live, adjust **Dismemberment chance (%)** (`0–100%`) and **Damage threshold scale** (`0.25–3.0x`), and sever limbs cleanly on heavy vehicle impacts/crushes.
-- **Seamless slow-motion:** smooth combat slowdown on kills *without* hijacking your camera when **Kill Cam** is off (default), with live sliders for chance (`0–100%`), speed, duration, ease-out recovery, and cooldown.
-- **Ambient corpse persistence (optional):** off by default; retains nearby ambient corpses for a configurable time and count before releasing them to engine cleanup.
-- **Full upstream VISE in-game config menu (optional, auto-detected when VISE is installed):** mounts **Brutal Overkill**, **Brutal Overkill: Kill cam**, **Brutal Overkill: Weapons and gore** (per-weapon-type and per-weapon thresholds across all 88 weapons, per-body-part damage, range falloff, limb drop chance), and **Brutal Overkill: Presets** (built-in Realistic/default tunings and 3 save/load slots covering all settings) under **VISE Menu → Extensions & Custom Menus**, synced live with PengVIn's native Mod Settings and persistent `overkill.ini` (stored in PengVIn's mod data directory so settings and presets survive updates). While VISE is active and `IniChanges=Ask`, manual edits to `overkill.ini` prompt for confirmation on the **Brutal Overkill** VISE menu page. VISE is not required.
+- **Staged locational trauma (`LocationalTrauma`, `AccumulativeDismember`):** Tracks cumulative damage across 6 body zones (head, torso, left/right arms, left/right legs). Hits progress from layered per-zone damage packs and directional exit blood splatters → mangled compound fractures and functional maiming → full limb severing from repeated hits even when no single shot clears the one-shot bar.
+- **Engine compound fractures, head obliteration & charred gore (`PartialLimbDamage`):** Activates the engine's non-fatal compound-fracture / mangled limb states (exposed flesh + bone-break bend), distinguishes clean decapitation from heavy/explosive head obliteration on shotguns, `.50`/full-power rifles, and blasts, and triggers charred/scorched variants on fire and explosive kills.
+- **Arterial bleeding, directional splatters & blood drag trails (`ArterialBleeding`, `BulletImpactScale`):** Attaches live bone-tracked arterial wound effects, paints directional ground exit splatters behind impacts, draws continuous blood trails as crawling/writhing victims drag across the floor, and scales bullet-impact blood mist (`1.0x–3.0x`).
+- **Functional maiming (`FunctionalMaiming`):** Heavy arm trauma forces weapon drops (right arm drops any weapon; left arm drops two-handed weapons) and ruins aim/fire rate; leg trauma cripples movement speed and extends knockdowns; head impacts knock hats/glasses off and trigger localized flinches.
+- **Head & heart only instant kills (`MortalHitsOnly`):** Cherry-picked from Overkill 2.0 (with lock-free thread-safe hit filtering and blunt/fistfight guard): only head and heart hits kill instantly, while other lethal shots drop victims alive to scream and bleed out (with follow-up shots finishing writhing survivors cleanly).
+- **Directional limb physics, loose gore retention & animal mauling (`GoreSeconds`, `AnimalDismember`):** Cherry-picked from Overkill 2.0 — severed limbs launch along the real attack/blast vector with blast trilateration, loose gore chunks (fingers, bones, skull, brain, eyes) remain on the ground up to 600 s, predators tear off grabbed limbs on jaw release, and three weapon presets (**Realistic**, **Balanced**, **Overkill**) switch live.
+- **No accidental pistol-whip or Molotov head explosions:** Firearm melee strikes count as blunt melee, Molotov shatters are excluded from explosive dismemberment, blunt/unarmed dismemberment is off by default, and unarmed/blunt fistfights never trigger lethal arterial bleed-outs.
+- **Seamless kill slow-motion & optional Kill Cam:** Smooth combat slowdown on kills *without* hijacking your camera when **Kill Cam** is off (default), plus full upstream basic/advanced Kill Cam and optional ambient corpse retention.
+- **Full VISE in-game config menu (optional, auto-detected when VISE is installed):** Mounts **Brutal Overkill**, **Brutal Overkill: Kill cam**, **Brutal Overkill: Weapons and gore**, and **Brutal Overkill: Presets** under **VISE Menu → Extensions & Custom Menus**, synced live with PengVIn's native Mod Settings and persistent `overkill.ini`.
 
 > **Compatibility:**
-> - Disable stock **Overkill VI** when using **Brutal Overkill** so the two don't run side by side.
+> - Disable stock **Overkill** when using **Brutal Overkill** so the two don't run side by side.
 > - Pairs cleanly with standalone **Brutal Combat** for extended fistfights, melee hit-stop, ground-stabs, and continuing ground-and-pound (Brutal Overkill does not touch melee damage modifiers or melee disable flags).
 
 ## Install via PengVIn
@@ -20,5 +24,5 @@ In PengVIn, go to **Mods → Browse → Sources** and add this repository URL (r
 
 ## Credits & License
 
-- Upstream base: **Overkill VI 1.3.0** by **WinterMeat** (https://github.com/WinterMeat/OverkillVI, GPL-3.0).
+- Upstream base & 2.0.0 cherry-picks: **Overkill** (`1.3.0` base + selected `2.0.0` systems) by **WinterMeat** (https://github.com/WinterMeat/OverkillVI, GPL-3.0).
 - See [LICENSE](LICENSE) and [CREDITS.md](CREDITS.md).

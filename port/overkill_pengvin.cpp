@@ -48,9 +48,18 @@ struct HostConfigIds {
     uint32_t dismemberment = 0;
     uint32_t melee_dismember = 0;
     uint32_t blade_dismember = 0;
-    uint32_t realistic_weapons = 0;
+    uint32_t weapon_preset = 0;
     uint32_t dismember_chance = 0;
     uint32_t damage_threshold_scale = 0;
+    uint32_t locational_trauma = 0;
+    uint32_t accumulative_dismember = 0;
+    uint32_t partial_limb_damage = 0;
+    uint32_t arterial_bleeding = 0;
+    uint32_t functional_maiming = 0;
+    uint32_t mortal_hits_only = 0;
+    uint32_t animal_dismember = 0;
+    uint32_t gore_seconds = 0;
+    uint32_t bullet_impact_scale = 0;
     uint32_t seamless_slowmo = 0;
     uint32_t seamless_slowmo_chance = 0;
     uint32_t kill_cam = 0;
@@ -124,6 +133,15 @@ public:
         const double v = std::strtod(it->second.c_str(), &end);
         return (end != it->second.c_str() && std::isfinite(v)) ? static_cast<float>(v) : def;
     }
+    int get_int(const char* key, int def)
+    {
+        load();
+        const auto it = values_.find(key);
+        if (it == values_.end()) return def;
+        char* end = nullptr;
+        const long v = std::strtol(it->second.c_str(), &end, 10);
+        return end != it->second.c_str() ? static_cast<int>(v) : def;
+    }
     void set_bool(const char* key, bool v)
     {
         load();
@@ -138,6 +156,16 @@ public:
         load();
         char buf[32];
         std::snprintf(buf, sizeof buf, "%.4f", v);
+        auto it = values_.find(key);
+        if (it != values_.end() && it->second == buf) return;
+        values_[key] = buf;
+        dirty_ = true;
+    }
+    void set_int(const char* key, int v)
+    {
+        load();
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%d", v);
         auto it = values_.find(key);
         if (it != values_.end() && it->second == buf) return;
         values_[key] = buf;
@@ -223,13 +251,21 @@ void on_bool_change(uintptr_t user, uint32_t, bool value)
     case 12: apply(overkill::g_cfg.seamless_slowmo, "SeamlessSlowMo"); break;
     case 18: apply(overkill::g_cfg.keep_corpses, "KeepCorpses"); break;
     case 19: apply(overkill::g_cfg.dismemberment, "Dismemberment"); break;
-    case 21:
-        // Apply on the game thread once started (and persist + update sync baseline only after overkill.ini is open).
-        if (overkill::g_started.load(std::memory_order_acquire)) {
-            overkill::g_pending_realistic.store(value ? 1 : 0, std::memory_order_release);
-        }
-        break;
+    case 22: apply(overkill::g_cfg.locational_trauma, "LocationalTrauma"); break;
+    case 23: apply(overkill::g_cfg.accumulative_dismember, "AccumulativeDismember"); break;
+    case 24: apply(overkill::g_cfg.partial_limb_damage, "PartialLimbDamage"); break;
+    case 25: apply(overkill::g_cfg.arterial_bleeding, "ArterialBleeding"); break;
+    case 26: apply(overkill::g_cfg.functional_maiming, "FunctionalMaiming"); break;
+    case 27: apply(overkill::g_cfg.mortal_hits_only, "MortalHitsOnly"); break;
+    case 28: apply(overkill::g_cfg.animal_dismember, "AnimalDismember"); break;
     default: break;
+    }
+}
+
+void on_choice_change(uintptr_t user, uint32_t, uint32_t value)
+{
+    if (user == 0 && value <= 2u && overkill::g_started.load(std::memory_order_acquire)) {
+        overkill::g_pending_preset.store(static_cast<int>(value), std::memory_order_release);
     }
 }
 
@@ -258,6 +294,8 @@ void on_float_change(uintptr_t user, uint32_t, double value)
     case 17: apply(overkill::g_cfg.slowmo_cooldown, "KillSlowMoCooldown", 0.0, 30.0); break;
     case 18: apply(overkill::g_cfg.corpse_seconds, "CorpseSeconds", 10.0, 900.0); break;
     case 19: apply(overkill::g_cfg.max_corpses, "MaxCorpses", 1.0, 32.0); break;
+    case 20: apply(overkill::g_cfg.gore_seconds, "GoreSeconds", 0.0, 600.0); break;
+    case 21: apply(overkill::g_cfg.bullet_impact_scale, "BulletImpactScale", 1.0, 3.0); break;
     default: break;
     }
 }
@@ -300,15 +338,37 @@ void reconcile_host_config()
             g_sync.set_float(key, ini_v);
         }
     };
-    const bool prev_realistic = overkill::g_cfg.realistic_weapons;
-    const bool base_realistic = g_sync.get_bool("RealisticWeapons", false);
+    const int prev_preset = overkill::g_cfg.weapon_preset;
+    const int base_preset = g_sync.get_int("WeaponPreset", 1);
     merge_b(g_cfg_ids.enabled, "Enabled", true, overkill::g_cfg.enabled);
     merge_b(g_cfg_ids.dismemberment, "Dismemberment", true, overkill::g_cfg.dismemberment);
     merge_b(g_cfg_ids.melee_dismember, "MeleeDismember", false, overkill::g_cfg.melee_dismember);
     merge_b(g_cfg_ids.blade_dismember, "BladeDismember", true, overkill::g_cfg.blade_dismember);
-    merge_b(g_cfg_ids.realistic_weapons, "RealisticWeapons", false, overkill::g_cfg.realistic_weapons);
-    if (overkill::g_cfg.realistic_weapons != base_realistic || overkill::g_cfg.realistic_weapons != prev_realistic)
-        overkill::apply_realistic_weapons(overkill::g_cfg.realistic_weapons, false);
+    if (g_cfg_ids.weapon_preset && pv::host->config.get_choice) {
+        const int host_v = std::clamp(static_cast<int>(pv::host->config.get_choice(ctx, g_cfg_ids.weapon_preset)), 0, 2);
+        const int ini_v = std::clamp(overkill::g_cfg.weapon_preset, 0, 2);
+        if (first_sync || host_v != base_preset) {
+            overkill::g_cfg.weapon_preset = host_v;
+            g_sync.set_int("WeaponPreset", host_v);
+        } else if (ini_v != base_preset) {
+            overkill::g_cfg.weapon_preset = ini_v;
+            if (pv::host->config.set_choice)
+                pv::host->config.set_choice(ctx, g_cfg_ids.weapon_preset, static_cast<uint32_t>(ini_v));
+            g_sync.set_int("WeaponPreset", ini_v);
+        } else {
+            g_sync.set_int("WeaponPreset", ini_v);
+        }
+        overkill::g_cfg.realistic_weapons = (overkill::g_cfg.weapon_preset == 0);
+        if (overkill::g_cfg.weapon_preset != base_preset || overkill::g_cfg.weapon_preset != prev_preset)
+            overkill::apply_weapon_preset(overkill::g_cfg.weapon_preset, false);
+    }
+    merge_b(g_cfg_ids.locational_trauma, "LocationalTrauma", true, overkill::g_cfg.locational_trauma);
+    merge_b(g_cfg_ids.accumulative_dismember, "AccumulativeDismember", true, overkill::g_cfg.accumulative_dismember);
+    merge_b(g_cfg_ids.partial_limb_damage, "PartialLimbDamage", true, overkill::g_cfg.partial_limb_damage);
+    merge_b(g_cfg_ids.arterial_bleeding, "ArterialBleeding", true, overkill::g_cfg.arterial_bleeding);
+    merge_b(g_cfg_ids.functional_maiming, "FunctionalMaiming", true, overkill::g_cfg.functional_maiming);
+    merge_b(g_cfg_ids.mortal_hits_only, "MortalHitsOnly", true, overkill::g_cfg.mortal_hits_only);
+    merge_b(g_cfg_ids.animal_dismember, "AnimalDismember", true, overkill::g_cfg.animal_dismember);
     merge_b(g_cfg_ids.seamless_slowmo, "SeamlessSlowMo", true, overkill::g_cfg.seamless_slowmo);
     merge_b(g_cfg_ids.kill_cam, "KillCam", false, overkill::g_cfg.kill_cam);
     merge_b(g_cfg_ids.fatal_cuts, "FatalCuts", true, overkill::g_cfg.fatal_cuts);
@@ -322,6 +382,8 @@ void reconcile_host_config()
     merge_b(g_cfg_ids.logging, "Logging", false, overkill::g_cfg.log);
     merge_f(g_cfg_ids.dismember_chance, "DismemberChance", 100.0f, 0.0, 100.0, overkill::g_cfg.dismember_chance);
     merge_f(g_cfg_ids.damage_threshold_scale, "DamageThresholdScale", 1.0f, 0.25, 3.0, overkill::g_cfg.damage_threshold_scale);
+    merge_f(g_cfg_ids.gore_seconds, "GoreSeconds", 120.0f, 0.0, 600.0, overkill::g_cfg.gore_seconds);
+    merge_f(g_cfg_ids.bullet_impact_scale, "BulletImpactScale", 1.5f, 1.0, 3.0, overkill::g_cfg.bullet_impact_scale);
     merge_f(g_cfg_ids.seamless_slowmo_chance, "SeamlessSlowMoChance", 45.0f, 0.0, 100.0, overkill::g_cfg.seamless_slowmo_chance);
     merge_f(g_cfg_ids.kill_slowmo_speed, "KillSlowMoSpeed", 0.25f, 0.05, 1.0, overkill::g_cfg.slowmo_speed);
     merge_f(g_cfg_ids.slowmo_seconds, "KillSlowMoSeconds", 0.65f, 0.10, 3.0, overkill::g_cfg.slowmo_seconds);
@@ -359,7 +421,20 @@ void push_host_config(const overkill::Config& before)
     sync_b(g_cfg_ids.dismemberment, "Dismemberment", before.dismemberment, overkill::g_cfg.dismemberment);
     sync_b(g_cfg_ids.melee_dismember, "MeleeDismember", before.melee_dismember, overkill::g_cfg.melee_dismember);
     sync_b(g_cfg_ids.blade_dismember, "BladeDismember", before.blade_dismember, overkill::g_cfg.blade_dismember);
-    sync_b(g_cfg_ids.realistic_weapons, "RealisticWeapons", before.realistic_weapons, overkill::g_cfg.realistic_weapons);
+    if (g_cfg_ids.weapon_preset && before.weapon_preset != overkill::g_cfg.weapon_preset &&
+        pv::host->config.get_choice && pv::host->config.set_choice) {
+        const uint32_t cur = static_cast<uint32_t>(std::clamp(overkill::g_cfg.weapon_preset, 0, 2));
+        if (pv::host->config.get_choice(ctx, g_cfg_ids.weapon_preset) != cur)
+            pv::host->config.set_choice(ctx, g_cfg_ids.weapon_preset, cur);
+        g_sync.set_int("WeaponPreset", static_cast<int>(cur));
+    }
+    sync_b(g_cfg_ids.locational_trauma, "LocationalTrauma", before.locational_trauma, overkill::g_cfg.locational_trauma);
+    sync_b(g_cfg_ids.accumulative_dismember, "AccumulativeDismember", before.accumulative_dismember, overkill::g_cfg.accumulative_dismember);
+    sync_b(g_cfg_ids.partial_limb_damage, "PartialLimbDamage", before.partial_limb_damage, overkill::g_cfg.partial_limb_damage);
+    sync_b(g_cfg_ids.arterial_bleeding, "ArterialBleeding", before.arterial_bleeding, overkill::g_cfg.arterial_bleeding);
+    sync_b(g_cfg_ids.functional_maiming, "FunctionalMaiming", before.functional_maiming, overkill::g_cfg.functional_maiming);
+    sync_b(g_cfg_ids.mortal_hits_only, "MortalHitsOnly", before.mortal_hits_only, overkill::g_cfg.mortal_hits_only);
+    sync_b(g_cfg_ids.animal_dismember, "AnimalDismember", before.animal_dismember, overkill::g_cfg.animal_dismember);
     sync_b(g_cfg_ids.seamless_slowmo, "SeamlessSlowMo", before.seamless_slowmo, overkill::g_cfg.seamless_slowmo);
     sync_b(g_cfg_ids.kill_cam, "KillCam", before.kill_cam, overkill::g_cfg.kill_cam);
     sync_b(g_cfg_ids.fatal_cuts, "FatalCuts", before.fatal_cuts, overkill::g_cfg.fatal_cuts);
@@ -373,6 +448,8 @@ void push_host_config(const overkill::Config& before)
     sync_b(g_cfg_ids.logging, "Logging", before.log, overkill::g_cfg.log);
     sync_f(g_cfg_ids.dismember_chance, "DismemberChance", before.dismember_chance, overkill::g_cfg.dismember_chance, 0.0, 100.0);
     sync_f(g_cfg_ids.damage_threshold_scale, "DamageThresholdScale", before.damage_threshold_scale, overkill::g_cfg.damage_threshold_scale, 0.25, 3.0);
+    sync_f(g_cfg_ids.gore_seconds, "GoreSeconds", before.gore_seconds, overkill::g_cfg.gore_seconds, 0.0, 600.0);
+    sync_f(g_cfg_ids.bullet_impact_scale, "BulletImpactScale", before.bullet_impact_scale, overkill::g_cfg.bullet_impact_scale, 1.0, 3.0);
     sync_f(g_cfg_ids.seamless_slowmo_chance, "SeamlessSlowMoChance", before.seamless_slowmo_chance, overkill::g_cfg.seamless_slowmo_chance, 0.0, 100.0);
     sync_f(g_cfg_ids.kill_slowmo_speed, "KillSlowMoSpeed", before.slowmo_speed, overkill::g_cfg.slowmo_speed, 0.05, 1.0);
     sync_f(g_cfg_ids.slowmo_seconds, "KillSlowMoSeconds", before.slowmo_seconds, overkill::g_cfg.slowmo_seconds, 0.10, 3.0);
@@ -397,13 +474,28 @@ void register_host_config(const pv::Host* host)
                      double lo, double hi, double step, uintptr_t slot) {
         return host->config.register_float(ctx, tv(key), tv(label), tv(desc), def, lo, hi, step, on_float_change, slot);
     };
-    g_cfg_ids.enabled = reg_b("enabled", "Enable Brutal Overkill", "Master switch for dismemberment, bleed-out, and kill slow-mo.", true, 0);
+    g_cfg_ids.enabled = reg_b("enabled", "Enable Brutal Overkill", "Master switch for dismemberment, locational trauma, bleed-out, and kill slow-mo.", true, 0);
     g_cfg_ids.dismemberment = reg_b("dismemberment", "Enable dismemberment", "Turn off to disable limb/explosion dismemberment while keeping kill slow-mo.", true, 19);
     g_cfg_ids.melee_dismember = reg_b("melee_dismember", "Blunt / pistol-whip dismemberment", "Off stops pistol-whips and punches from blowing off heads.", false, 10);
     g_cfg_ids.blade_dismember = reg_b("blade_dismember", "Blade dismemberment", "Allow knives and bladed weapons to sever limbs.", true, 11);
-    g_cfg_ids.realistic_weapons = reg_b("realistic_weapons", "Realistic caliber preset", "On: Realistic Weapons (no handgun/SMG limb cuts). Off: default weapon tuning.", false, 21);
-    g_cfg_ids.dismember_chance = reg_f("dismember_chance", "Dismemberment chance (%)", "Chance for qualifying hits to sever a limb (0-100%).", 100.0, 0.0, 100.0, 5.0, 4);
+    if (host->config.register_choice) {
+        static const pv::Text kPresetOptions[3] = {tv("Realistic"), tv("Balanced"), tv("Overkill")};
+        g_cfg_ids.weapon_preset = host->config.register_choice(
+            ctx, tv("weapon_preset"), tv("Weapon caliber preset"),
+            tv("Realistic: strict calibers. Balanced: punchy default. Overkill: maximum carnage."),
+            kPresetOptions, 3, 1, on_choice_change, 0);
+    }
+    g_cfg_ids.dismember_chance = reg_f("dismember_chance", "Dismemberment chance (%)", "Global multiplier on qualifying cut probability (0-100%).", 100.0, 0.0, 100.0, 5.0, 4);
     g_cfg_ids.damage_threshold_scale = reg_f("damage_threshold_scale", "Damage threshold scale", "Higher = heavier hits needed to sever (0.25x-3.0x).", 1.0, 0.25, 3.0, 0.05, 5);
+    g_cfg_ids.locational_trauma = reg_b("locational_trauma", "Locational trauma staging", "Per-zone layered wounds, trauma buildup, and multi-zone blast damage.", true, 22);
+    g_cfg_ids.accumulative_dismember = reg_b("accumulative_dismember", "Accumulative limb severing", "Repeated hits to the same limb escalate from mangled fracture to full sever.", true, 23);
+    g_cfg_ids.partial_limb_damage = reg_b("partial_limb_damage", "Compound fractures & head blasts", "Engine mangled limbs (non-fatal bone breaks), heavy head blasts, and charred gore.", true, 24);
+    g_cfg_ids.arterial_bleeding = reg_b("arterial_bleeding", "Arterial bleeding & blood trails", "Bone-tracked bleeding wounds, directional exit splatters, and crawling blood trails.", true, 25);
+    g_cfg_ids.functional_maiming = reg_b("functional_maiming", "Functional maiming", "Arm trauma disarms/ruins aim; leg trauma cripples movement; head hits knock props off.", true, 26);
+    g_cfg_ids.mortal_hits_only = reg_b("mortal_hits_only", "Head & heart only instant kills", "Only head and heart shots kill instantly; other lethal hits drop victims to bleed out.", true, 27);
+    g_cfg_ids.animal_dismember = reg_b("animal_dismember", "Animal attack dismemberment", "Predators (alligators, cougars, dogs) tear off grabbed limbs on release.", true, 28);
+    g_cfg_ids.gore_seconds = reg_f("gore_seconds", "Loose gore lifetime (s)", "Seconds fingers, skull, brain, eyes, and bones remain on the ground (0 = vanilla, up to 600 s).", 120.0, 0.0, 600.0, 15.0, 20);
+    g_cfg_ids.bullet_impact_scale = reg_f("bullet_impact_scale", "Bullet impact blood scale", "Multiplier on built-in bullet impact blood spray/mist (1.0x-3.0x).", 1.5, 1.0, 3.0, 0.1, 21);
     g_cfg_ids.seamless_slowmo = reg_b("seamless_slowmo", "Seamless kill slow-mo", "Smooth slow-mo on kills without moving the camera (Kill Cam off).", true, 12);
     g_cfg_ids.seamless_slowmo_chance = reg_f("seamless_slowmo_chance", "Seamless slow-mo chance (%)", "Chance for eligible kills to trigger seamless slow-mo (0-100%).", 45.0, 0.0, 100.0, 5.0, 14);
     g_cfg_ids.kill_cam = reg_b("kill_cam", "Kill Cam", "Cinematic slow-mo camera on qualifying kills.", false, 1);
@@ -427,9 +519,9 @@ void register_host_config(const pv::Host* host)
     g_cfg_ids.logging = reg_b("logging", "Verbose logging", "Log cuts, slow-mo, and bleed-outs to the mod log.", false, 9);
 }
 
-void on_host_preset_synced(bool realistic)
+void on_host_preset_synced(int preset)
 {
-    g_sync.set_bool("RealisticWeapons", realistic);
+    g_sync.set_int("WeaponPreset", std::clamp(preset, 0, 2));
     g_sync.flush();
 }
 

@@ -47,14 +47,18 @@ struct Host {
         uint32_t (*register_float)(uintptr_t ctx, Text key, Text label, Text desc, double def,
                                    double min, double max, double step,
                                    void (*on_change)(uintptr_t, uint32_t, double), uintptr_t user);
-        uintptr_t register_choice, register_button;
+        uint32_t (*register_choice)(uintptr_t ctx, Text key, Text label, Text desc,
+                                    const Text* options, size_t option_count, uint32_t default_index,
+                                    void (*on_change)(uintptr_t, uint32_t, uint32_t), uintptr_t user);
+        uintptr_t register_button;
         bool (*get_bool)(uintptr_t ctx, uint32_t id);
         bool (*set_bool)(uintptr_t ctx, uint32_t id, bool val);
         int64_t (*get_int)(uintptr_t ctx, uint32_t id);
         bool (*set_int)(uintptr_t ctx, uint32_t id, int64_t val);
         double (*get_float)(uintptr_t ctx, uint32_t id);
         bool (*set_float)(uintptr_t ctx, uint32_t id, double val);
-        uintptr_t get_choice, set_choice;
+        uint32_t (*get_choice)(uintptr_t ctx, uint32_t id);
+        bool (*set_choice)(uintptr_t ctx, uint32_t id, uint32_t val);
     } config;
     struct {
         uintptr_t resolve, exists;
@@ -101,6 +105,24 @@ inline bool same_text(const char* a, const char* b) { return strcasecmp(a, b) ==
 inline bool safe_copy(void* dst, const void* src, size_t n)
 {
     return host->memory.read(reinterpret_cast<uintptr_t>(src), static_cast<uint8_t*>(dst), n);
+}
+
+inline bool safe_write(uintptr_t at, const void* src, size_t n)
+{
+    return host->memory.write(at, static_cast<const uint8_t*>(src), n);
+}
+
+inline uint32_t tick_ms()
+{
+    struct timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint32_t>(uint64_t(ts.tv_sec) * 1000ull + uint64_t(ts.tv_nsec) / 1000000ull);
+}
+
+inline void sleep_ms(uint32_t ms)
+{
+    struct timespec ts{static_cast<time_t>(ms / 1000u), static_cast<long>((ms % 1000u) * 1000000u)};
+    nanosleep(&ts, nullptr);
 }
 
 inline bool call_game(uintptr_t fn, uint64_t& ret, uint64_t a, uint64_t b = 0, uint64_t c = 0)

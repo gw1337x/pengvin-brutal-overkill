@@ -28,6 +28,19 @@ inline bool safe_copy(void* dst, const void* src, size_t n)
     }
 }
 
+inline bool safe_write(uintptr_t at, const void* src, size_t n)
+{
+    __try {
+        std::memcpy(reinterpret_cast<void*>(at), src, n);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+inline uint32_t tick_ms() { return GetTickCount(); }
+inline void sleep_ms(uint32_t ms) { Sleep(ms); }
+
 // Calls a game function with up to three integer or pointer arguments. False if it faulted.
 inline bool call_game(uintptr_t fn, uint64_t& ret, uint64_t a, uint64_t b = 0, uint64_t c = 0)
 {

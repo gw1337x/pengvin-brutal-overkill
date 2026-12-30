@@ -6,12 +6,13 @@ Overkill VI is written and maintained by WinterMeat. It is distributed under
 ## Fork
 
 Brutal Overkill is a modified version of WinterMeat's
-[Overkill VI](https://github.com/WinterMeat/OverkillVI) 1.3.0, by **gw1337x**, under the same
-**GPL-3.0-only** license. Modified 2026-12-21:
+[Overkill](https://github.com/WinterMeat/OverkillVI) (1.3.0 base + selected 2.0.0 systems), by **gw1337x**, under the same
+**GPL-3.0-only** license. Modified 2026-12-21 through 2026-12-30:
 
-- `port/overkill_core.hpp`: pistol-whip and bare-fist detection, blunt and blade dismemberment switches,
-  dismemberment chance and damage threshold scale, seamless kill slow motion, Brutal Fistfights.
-- `port/overkill_pengvin.cpp`: settings registered with PengVIn and applied live.
+- `port/trauma_core.hpp`: locational trauma staging, layered per-zone damage packs, bone-tracked arterial bleeding, directional exit splatters, crawling blood trails, engine compound-fracture / head-blast / charred variants, and functional maiming.
+- `port/cut_push.hpp`, `port/gore_life.hpp`, `port/mortal_hits.hpp`: cherry-picked and adapted from Overkill 2.0.0 (directional cut impulse & blast trilateration, data-only loose gore lifetime scaling, and head & heart only instant kills with Linux `ms_abi` and lock-free hit filtering).
+- `port/overkill_core.hpp`: pistol-whip and bare-fist detection, blunt and blade dismemberment switches, dismemberment chance and damage threshold scale, 3 weapon presets (Realistic / Balanced / Overkill), animal attack dismemberment, NPC pain screams, survivor finishability, seamless kill slow motion, and ambient corpse retention.
+- `port/overkill_pengvin.cpp` and `port/overkill_linux.hpp`: live PengVIn Mod Settings (including choice presets), 3-way INI sync, and PengVIn host memory/hook bridge.
 - `src/lib.rs`, `overkill.ini`, `mod.toml`, `Cargo.toml` and the documentation: the fork's name, defaults and notes.
 
 Please report problems with this fork here, not to WinterMeat. The sources below are those of Overkill VI.
