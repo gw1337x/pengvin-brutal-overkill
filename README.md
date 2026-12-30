@@ -11,6 +11,21 @@ Locational trauma, gore, and dismemberment overhaul fork of [WinterMeat's Overki
 
 Use PengVIn Mod Settings, the optional VISE menu, or `overkill.ini`. The new AI and camera effects default to off.
 
+### Weapon presets
+
+Balanced brings back the 1.1.7 limb thresholds for ordinary firearms. Within 3 m a shotgun blast to the torso can take a shoulder on the first hit if it clears the upper-arm threshold. Weaker hits can still cause fractures. Distance, armour and ammunition still matter.
+
+| Chance on a qualifying hit | Realistic | Balanced | Overkill |
+| --- | ---: | ---: | ---: |
+| Pistols and revolvers | 5% | 30% | 65% |
+| SMGs and compact SMGs | 10% | 45% | 75% |
+| Standard rifles | 25% | 65% | 90% |
+| Shotguns | 75% | 95% | 100% |
+| Full-power and .50 rifles | 80% | 95% | 100% |
+| Explosives | 90% | 100% | 100% |
+
+The global dismemberment chance scales these rolls. Existing per-weapon and type overrides in `overkill.ini` still take priority. To replace old tuning, save any custom settings first, then switch to another preset and back in Mod Settings.
+
 ## What's New in 1.2.x
 
 - **Staged locational trauma & corpse shredding (`LocationalTrauma`, `AccumulativeDismember`):** Tracks cumulative damage across 6 body zones (head, torso, left/right arms, left/right legs). Hits progress from layered per-zone damage packs (with dual-side torso wound saturation) and two-layer micro-droplet exit blood splatters → mangled compound fractures and functional maiming → full limb severing from repeated hits, including point-blank shotgun/heavy torso-to-limb spillover and spreading under-body blood lakes on corpse mutilation.

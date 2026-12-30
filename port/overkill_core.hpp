@@ -1760,26 +1760,40 @@ constexpr PClass kTypeClass[kTypes] = {PcPistol, PcMagnum, PcPistol, PcPistol, P
                                        PcVehicle, PcAnimal, PcNone};
 
 struct Level { float need[kTuneParts]; float chance; };
-inline Level style_level(PClass c, Style s)
+inline Level style_level(PClass c, Style s, int type)
 {
     constexpr float N = kNever;
     constexpr Level none = {{N, N, N, N, N, N, N, .5f}, 1.f};
-    auto gun = [](float chance) { return Level{{.45f, .12f, .2f, .35f, .12f, .2f, .35f, .4f}, chance}; };
+    // Balanced restores the 1.1.7 firearm thresholds. The per-hit roll still
+    // distinguishes weapons, and range falloff stays specific to each class.
+    auto balanced = [](float chance) { return Level{{.45f, .12f, .2f, .35f, .12f, .2f, .35f, .4f}, chance}; };
+    auto overkill = [](float chance) { return Level{{.3f, .1f, .15f, .25f, .1f, .15f, .25f, .35f}, chance}; };
     auto pick = [&](const Level& realistic, const Level& balanced, const Level& overkill) {
         return s == Realistic ? realistic : s == Balanced ? balanced : overkill;
     };
+    // Compact and full-size SMGs use handgun calibres. Keep their own
+    // probabilities even for a listed weapon with a small-calibre override.
+    if (type == TCompactSmg || type == TSmg)
+        return pick({{N, .35f, .6f, N, .35f, .6f, N, .5f}, .10f}, balanced(.45f), overkill(.75f));
+    if (type == TRifle && c == PcSmall)
+        return pick({{N, .35f, .6f, N, .35f, .6f, N, .5f}, .25f}, balanced(.65f), overkill(.90f));
     switch (c) {
-    case PcSmall: return pick(none, {{N, .35f, N, N, .35f, N, N, .5f}, .15f}, gun(.5f));
-    case PcPistol: return pick(none, {{N, .3f, .55f, N, .3f, .6f, N, .5f}, .2f}, gun(.6f));
-    case PcMagnum: return pick({{N, .6f, N, N, N, N, N, .5f}, .1f}, {{.9f, .25f, .4f, .65f, .25f, .45f, .65f, .45f}, .35f}, gun(.8f));
+    case PcSmall: case PcPistol: case PcMagnum:
+        return pick({{N, .4f, .7f, N, .4f, .7f, N, .5f}, .05f}, balanced(.30f), overkill(.65f));
     case PcIntermediate:
-        return pick({{N, .5f, N, N, .6f, N, N, .45f}, .1f}, {{.9f, .2f, .35f, .65f, .2f, .4f, .65f, .4f}, .25f}, gun(.6f));
-    case PcFull: return pick({{.9f, .4f, .7f, N, .4f, .8f, N, .4f}, .25f}, {{.7f, .2f, .3f, .55f, .2f, .35f, .6f, .4f}, .4f}, gun(.8f));
-    case PcFifty: return pick({{.4f, .15f, .25f, .4f, .15f, .25f, .45f, .35f}, .7f}, {{.4f, .15f, .2f, .35f, .15f, .2f, .4f, .35f}, .85f}, {{.15f, .1f, .1f, .2f, .1f, .1f, .2f, .3f}, .95f});
-    case PcBuck: case PcLongBuck: return pick({{.7f, .3f, .5f, N, .3f, .6f, N, .4f}, .35f}, {{.65f, .25f, .35f, .6f, .25f, .4f, .65f, .4f}, .6f}, gun(.85f));
-    case PcSawn: return pick({{.7f, .3f, .5f, N, .3f, .6f, N, .4f}, .4f}, {{.65f, .25f, .35f, .6f, .25f, .4f, .65f, .4f}, .7f}, gun(.9f));
+        return pick({{.9f, .3f, .5f, .8f, .3f, .5f, .8f, .45f}, .25f}, balanced(.65f), overkill(.90f));
+    case PcFull:
+        return pick({{.7f, .2f, .35f, .55f, .2f, .35f, .6f, .4f}, .80f}, balanced(.95f), overkill(1.f));
+    case PcFifty:
+        return pick({{.4f, .15f, .25f, .4f, .15f, .25f, .45f, .35f}, .80f},
+                    {{.4f, .12f, .2f, .35f, .12f, .2f, .35f, .35f}, .95f},
+                    {{.15f, .1f, .1f, .2f, .1f, .1f, .2f, .3f}, 1.f});
+    case PcBuck: case PcLongBuck: case PcSawn:
+        return pick({{.6f, .25f, .4f, .6f, .25f, .4f, .6f, .4f}, .75f}, balanced(.95f), overkill(1.f));
     case PcExplosive:
-        return pick({{.5f, .25f, .3f, .5f, .25f, .3f, .5f, .35f}, .8f}, {{.3f, .15f, .2f, .4f, .15f, .2f, .4f, .3f}, .9f}, {{.1f, .1f, .1f, .1f, .1f, .1f, .1f, .25f}, 1.f});
+        return pick({{.5f, .25f, .3f, .5f, .25f, .3f, .5f, .35f}, .90f},
+                    {{.3f, .15f, .2f, .35f, .15f, .2f, .35f, .3f}, 1.f},
+                    {{.1f, .1f, .1f, .1f, .1f, .1f, .1f, .25f}, 1.f});
     case PcHeavyBlade: return pick({{N, .4f, .6f, N, N, N, N, .5f}, .3f}, {{.9f, .3f, .5f, .85f, .4f, .65f, N, .5f}, .5f}, {{.8f, .2f, .35f, .7f, .3f, .5f, N, .5f}, .9f});
     case PcKnife: return pick(none, {{N, .5f, N, N, N, N, N, .5f}, .35f}, {{N, .45f, .65f, N, N, N, N, .5f}, .6f});
     case PcHeavyBlunt: return pick(none, {{.9f, N, N, N, N, N, N, .5f}, .3f}, {{.7f, .35f, .5f, N, .35f, .5f, N, .5f}, .7f});
@@ -1789,9 +1803,9 @@ inline Level style_level(PClass c, Style s)
     }
 }
 
-Tune class_tune(PClass c, Style s)
+Tune class_tune(PClass c, Style s, int type = TOther)
 {
-    const Level l = style_level(c, s);
+    const Level l = style_level(c, s, type);
     Tune t;
     t.own = true;
     t.chance = l.chance;
@@ -1846,9 +1860,9 @@ struct Tuning {
 
 void apply_style(Style style)
 {
-    for (int t = 0; t < kTypes; ++t) g_tune.types[t] = class_tune(kTypeClass[t], style);
+    for (int t = 0; t < kTypes; ++t) g_tune.types[t] = class_tune(kTypeClass[t], style, t);
     for (int w = 0; w < kWeaponCount; ++w) {
-        g_tune.weapons[w] = class_tune(kWeapons[w].cls, style);
+        g_tune.weapons[w] = class_tune(kWeapons[w].cls, style, kWeapons[w].type);
         g_tune.weapons[w].own = kWeapons[w].cls != kTypeClass[kWeapons[w].type];
     }
     g_tune.mode = ModeWeapon;
@@ -3256,11 +3270,14 @@ void scan()
                        (!corpse || g_cfg.post_mortem)) {
                 // Point-blank shotgun / heavy-rifle / heavy-blade torso blasts spill over into adjacent shoulders/arms/head
                 // so repeated chest/back blasts physically shred a body instead of leaving all 4 limbs intact.
+                // A close shotgun hit that clears the shoulder threshold can
+                // sever on the first blast. Weaker impacts still stage a fracture.
+                const bool close_shotgun = src.type == TShotgun && src.dist < 3.f && clears(TpUpperArm);
                 if (t.tr.torso_blasts < 255) ++t.tr.torso_blasts;
                 if (corpse && src.type == TShotgun && t.tr.torso_blasts >= 3) {
                     limbs = g_cfg.partial_limb_damage ? game::burst_mask : game::burst_mask_clean;
                     what = "whole body (point-blank shred)";
-                } else if (t.tr.dmg[trauma::ZTorso] >= 0.70f || (corpse && t.tr.torso_blasts >= 2) ||
+                } else if (close_shotgun || t.tr.dmg[trauma::ZTorso] >= 0.70f || (corpse && t.tr.torso_blasts >= 2) ||
                            (src.type == TShotgun && src.dist < 3.0f && hit >= 0.55f)) {
                     const int hbit = trauma::head_bit_for(src.type, src.weapon, false);
                     const int cands[5] = {game::LUpperArm, game::RUpperArm, game::LThigh, game::RThigh, hbit};
@@ -3268,10 +3285,10 @@ void scan()
                     const int start = int(g_rng.next() * float(limit)) % limit;
                     for (int k = 0; k < limit; ++k) {
                         const int lb = cands[(start + k) % limit];
-                        if (limb_gone(t.cut, lb)) continue;
+                        if (limb_gone(t.cut, lb) || (armour & (1u << trauma::zone_of_limb(lb)))) continue;
                         const int pbit = trauma::partial_bit_for(lb);
                         if (g_cfg.partial_limb_damage && pbit >= 15 && !(t.mangled & (1ull << pbit)) &&
-                            t.tr.torso_blasts == 1 && !corpse) {
+                            t.tr.torso_blasts == 1 && !corpse && !close_shotgun) {
                             limbs = 1ull << pbit;
                             is_partial_cut = true;
                             cut_part = part_of_limb(lb);
