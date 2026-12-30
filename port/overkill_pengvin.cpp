@@ -522,8 +522,8 @@ void register_host_config(const pv::Host* host)
     g_cfg_ids.arterial_bleeding = reg_b("arterial_bleeding", "Arterial bleeding & blood trails", "Bone-tracked bleeding wounds, directional exit splatters, and crawling blood trails.", true, 25);
     g_cfg_ids.functional_maiming = reg_b("functional_maiming", "Functional maiming", "Arm trauma disarms/ruins aim; leg trauma cripples movement; head hits knock props off.", true, 26);
     g_cfg_ids.mortal_hits_only = reg_b("mortal_hits_only", "Head & heart only instant kills", "Only head and heart shots kill instantly; other lethal hits drop victims to bleed out.", true, 27);
-    g_cfg_ids.shot_disarms = reg_b("shot_disarms", "Animated hand-shot disarms", "Let armed enemies lose one-handed or last weapons when shot. Uses an 80false disarm chance.", false, 29);
-    g_cfg_ids.near_miss_stumbles = reg_b("near_miss_stumbles", "Near-miss stumbles", "Give armed enemies a 50false chance to stumble when shot at. The title controls the cooldown.", false, 30);
+    g_cfg_ids.shot_disarms = reg_b("shot_disarms", "Animated hand-shot disarms", "Let armed enemies lose one-handed or last weapons when shot. Raises the disarm chance to at least 80%.", false, 29);
+    g_cfg_ids.near_miss_stumbles = reg_b("near_miss_stumbles", "Near-miss stumbles", "Raise the chance of armed enemies stumbling when shot at to at least 50%. The title controls the cooldown.", false, 30);
     g_cfg_ids.armour_protection = reg_b("armour_protection", "Armour absorbs trauma", "Intact armour reduces firearm trauma on the covered zone and blocks fractures and severing there.", true, 31);
     g_cfg_ids.kill_pulse = reg_b("kill_pulse", "Crimson kill pulse", "Brief red lens effect on Kill Cam and seamless slow-mo. Yields to existing grading.", false, 32);
     g_cfg_ids.kill_audio = reg_b("kill_audio", "Kill Cam impact audio", "Play the built-in head or body cue when Kill Cam or seamless slow-mo starts.", false, 33);
@@ -572,11 +572,18 @@ void on_tick(uintptr_t, uint32_t, double dt, bool player_ready)
         }
     }
     if (state == Running) {
+        static bool suspended = false;
         if (!player_ready) {
-            overkill::restore_reactions();
-            overkill::kill_effects::update(false);
-            overkill::g_settle_until = overkill::g_time + 3.0;
+            if (!suspended) {
+                overkill::restore_reactions();
+                overkill::slowmo::stop();
+                overkill::mortal_hook::disable();
+                overkill::g_settle_until = overkill::g_time + 3.0;
+                suspended = true;
+            }
+            return;
         }
+        suspended = false;
         overkill::tick(dt);
     }
 }

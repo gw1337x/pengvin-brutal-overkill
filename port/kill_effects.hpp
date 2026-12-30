@@ -9,7 +9,7 @@ inline bool transition_idle()
 #ifndef _WIN32
     int32_t next = 0;
     uint8_t fading = 0;
-    return pengvin::host->title_timestamp == 1794606036u && rd(g_base + 0xAB4BB0C, next) && next == -1 &&
+    return pengvin::host && pengvin::host->title_timestamp == 1794606036u && rd(g_base + 0xAB4BB0C, next) && next == -1 &&
            rd(g_base + 0xAB4BB18, fading) && !fading;
 #else
     return false;

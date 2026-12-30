@@ -4115,8 +4115,8 @@ const char* describe(int row)
     case ArterialBleeding: return "Attach bone-tracked arterial bleed wounds, directional exit blood splatters, and crawling blood drag trails.";
     case FunctionalMaiming: return "Heavy arm trauma disarms enemies and ruins aim; leg trauma cripples movement and extends knockdowns; head hits knock props off.";
     case MortalHitsOnly: return "Only head and heart shots kill instantly; other lethal shots drop victims alive to scream and bleed out.";
-    case ShotDisarms: return "Let armed enemies lose one-handed or last weapons when shot. Uses an 80false disarm chance.";
-    case NearMissStumbles: return "Give armed enemies a 50false chance to stumble when shot at. The title controls the cooldown.";
+    case ShotDisarms: return "Let armed enemies lose one-handed or last weapons when shot. Raises the disarm chance to at least 80%.";
+    case NearMissStumbles: return "Raise the chance of armed enemies stumbling when shot at to at least 50%. The title controls the cooldown.";
     case ArmourProtection: return "Intact armour reduces firearm trauma on the covered zone and blocks fractures and severing there.";
     case KillPulse: return "Brief red lens effect on Kill Cam and seamless slow-mo. Yields to existing grading.";
     case KillAudio: return "Play the built-in head or body cue when Kill Cam or seamless slow-mo starts.";

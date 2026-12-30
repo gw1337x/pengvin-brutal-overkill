@@ -83,7 +83,7 @@ inline uint32_t protected_zones(const vise::NativeHandle& h, uintptr_t entity)
 {
     uint32_t mask = 0;
 #ifndef _WIN32
-    if (!g_cfg.armour_protection || pengvin::host->title_timestamp != 1794606036u) return 0;
+    if (!g_cfg.armour_protection || !pengvin::host || pengvin::host->title_timestamp != 1794606036u) return 0;
     uint32_t id = 0;
     if (!rd(entity + 0x9c, id) || (id & 0x3e0000u) != 0x60000u) return 0;
     for (int i = 0; i < 6; ++i) {
@@ -92,7 +92,8 @@ inline uint32_t protected_zones(const vise::NativeHandle& h, uintptr_t entity)
         uint64_t slot = 0;
         uintptr_t definition = 0;
         uint32_t bone = 0;
-        if (os::call_game(g_base + 0x02B84B60, slot, id, i) && rd(slot + 0x10, definition) &&
+        if (os::call_game(g_base + 0x02B84B60, slot, id, i) && slot > 0x10000 &&
+            rd(slot + 0x10, definition) && definition > 0x10000 &&
             rd(definition + 4, bone)) {
             const int zone = armour_zone(bone);
             if (zone >= 0) mask |= 1u << zone;
