@@ -2964,9 +2964,11 @@ void scan()
         if (player.valid() && h.lo == player.lo && h.hi == player.hi) { g_player_id = id; t.tuning.restore(h); t.skip = true; mortal::forbid(i); continue; }
 
         const int32_t now = g_inv.call<int32_t>(vise::natives::ENTITY::GET_ENTITY_HEALTH, h);
-        const uint32_t hit_ammo = mortal::take_ammo(i, os::tick_ms());
         const int32_t was_hp = t.health;
         int32_t drop = was_hp - now;
+        // Do not consume a worker sample until health reflects the hit. Corpse
+        // hits and spared hits without a health drop are matched below.
+        uint32_t hit_ammo = drop > 0 ? mortal::take_ammo(i, os::tick_ms()) : 0;
         const bool just_died = was_hp > 0 && now <= 0;
         const bool is_spared_now = spared(h, partner, your_group, now > 0);
         if (reactions_enabled)
@@ -2979,7 +2981,8 @@ void scan()
             uint32_t kb = 0;
             const BonePart* kp = hit_part(h, kb);
             const bool headshot = (t.cut & kHeadMask) != 0 || (kp && (kp->limb == game::Head || kp->limb == game::HeadBlast));
-            slowmo::on_kill(h, player, is_bleeding(h), headshot, g_time - t.by_player < 1.2);
+            if (!settling && !mortal::rubber(hit_ammo))
+                slowmo::on_kill(h, player, is_bleeding(h), headshot, g_time - t.by_player < 1.2);
             t.dead_at = g_time;
             t.corpse_ready = false;
             if (g_cfg.keep_corpses && !settling && g_time - t.seen_at >= 3.0 && !is_spared_now)
@@ -3013,6 +3016,7 @@ void scan()
                 continue;
             corpse = true;
         }
+        if (drop <= 0) hit_ammo = mortal::take_ammo(i, os::tick_ms());
         const bool small_hit = !corpse && !spared_mortal && drop < kSmallestHit * t.max_health;
         const bool by_vehicle = g_inv.call<bool>(vise::natives::ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE, h);
         const bool by_ped = g_inv.call<bool>(vise::natives::ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED, h);
