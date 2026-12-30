@@ -11,11 +11,16 @@ namespace {
 uint32_t gun, bone, hp, ammo;
 float distance_m;
 uint64_t requested;
+uint32_t cover = 0, second_cover = 0;
 
 bool read_memory(uintptr_t address, uint8_t* out, size_t size)
 {
     uint64_t value;
     switch (address) {
+    case 0x700110: value = 0x900100; break;
+    case 0x900104: value = second_cover; break;
+    case 0x700010: value = 0x900000; break;
+    case 0x900004: value = cover; break;
     case game::pool_rva: value = 0x100000; break;
     case game::manager_rva: value = 0x500000; break;
     case 0x100000: value = 0x200000; break; // storage
@@ -37,6 +42,7 @@ bool call_host(uintptr_t fn, const uint64_t* args, size_t, uint64_t* result, uin
     *result = 1;
     if (fn == game::entity_to_handle_rva) *reinterpret_cast<vise::NativeHandle*>(args[1]) = {22, 0};
     else if (fn == game::execute_rva) requested = reinterpret_cast<game::Request*>(args[1])->limbs;
+    else if (fn == 0x02B84B60) *result = 0x700000 + args[1] * 0x100;
     else if (fn != game::ctor_rva) return false;
     return true;
 }
@@ -49,6 +55,7 @@ vise_status_t invoke(void*, uint64_t hash, vise_native_ctx_v1* c)
     auto& r = c->returns[0];
     r = 0;
     switch (hash) {
+    case PED::_GET_PED_ARMOUR_ON_BODY_PART: r = std::bit_cast<uint32_t>(((cover && !a[2]) || (second_cover && a[2] == 1)) ? 15.f : 0.f); break;
     case PLAYER::GET_PLAYER_PED: case ENTITY::_GET_ENTITY_MOST_RECENT_DAMAGER: r = 11; break;
     case ENTITY::IS_ENTITY_A_PED: case ENTITY::DOES_ENTITY_EXIST: case ENTITY::GET_ENTITY_CAN_BE_DAMAGED:
     case PED::IS_PED_HUMAN: case ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED: case PED::IS_PED_SHOOTING:
@@ -88,7 +95,9 @@ void check_presets()
         Case{TPistol, {.05f, .30f, .65f}}, Case{TRevolver, {.05f, .30f, .65f}},
         Case{TSmg, {.10f, .45f, .75f}}, Case{TCompactSmg, {.10f, .45f, .75f}},
         Case{TRifle, {.25f, .65f, .90f}}, Case{TShotgun, {.75f, .95f, 1.f}},
-        Case{TSniper, {.80f, .95f, 1.f}}, Case{TExplosion, {.90f, 1.f, 1.f}}
+        Case{TSniper, {.80f, .95f, 1.f}}, Case{TRepeater, {.80f, .95f, 1.f}},
+        Case{TMg, {.80f, .95f, 1.f}}, Case{TExplosion, {.90f, 1.f, 1.f}},
+        Case{TLauncher, {.90f, 1.f, 1.f}}, Case{TThrown, {.90f, 1.f, 1.f}}
     }) {
         for (auto style : {Realistic, Balanced, Overkill}) {
             apply_style(style);
@@ -98,7 +107,14 @@ void check_presets()
                 if (w.type != test.type) continue;
                 const auto& t = effective(w.type, i);
                 const float heavy[] = {.80f, .95f, 1.f};
-                assert(t.cut && t.chance == (w.cls == PcFull ? heavy[style] : test.chance[style]));
+                const float standard[] = {.25f, .65f, .90f};
+                if (w.cls == PcNone) {
+                    assert(!t.cut);
+                    continue;
+                }
+                const float expected = w.cls == PcFull ? heavy[style] :
+                    w.cls == PcIntermediate ? standard[style] : test.chance[style];
+                assert(t.cut && t.chance == expected);
                 Tune roundtrip;
                 assert(parse_tune(tune_text(t, true).c_str(), roundtrip));
                 assert(roundtrip.chance == t.chance && roundtrip.need[TpUpperArm] == t.need[TpUpperArm]);
@@ -151,5 +167,21 @@ int main()
     for (int i = 0; i < 1000; ++i) count += (shot(60) & shoulders) != 0;
     std::printf("Balanced shotgun chest: %d full cuts / 1000\n", count);
     assert(count > 880);
+    apply_style(Overkill);
+    // A protected chest stops spillover. Either shoulder can be covered independently.
+    cover = trauma::kBoneTagSpine3;
+    assert(!shot(120));
+    cover = trauma::kBoneTagLUpperArm;
+    for (int i = 0; i < 100; ++i) assert(shot(60) == (1ull << game::RUpperArm));
+    second_cover = trauma::kBoneTagRUpperArm;
+    assert(!shot(60));
+    cover = 0;
+    for (int i = 0; i < 100; ++i) assert(shot(60) == arm);
+    second_cover = 0;
+    cover = trauma::kBoneTagLUpperArm;
+    bone = joaat32("SKEL_L_UpperArm");
+    assert(!shot(120));
+    cover = 0;
+    assert(shot(120) == arm);
     std::puts("Preset tests passed");
 }
