@@ -81,7 +81,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.2.1 (Brutal Overkill, Locational Trauma + Enhanced Gore coexistence)";
+inline constexpr const char* kVersion = "1.2.2 (Brutal Overkill, DI2 Trauma + Enhanced Gore coexistence)";
 
 namespace {
 
@@ -2875,6 +2875,7 @@ void scan()
         const bool direct_blast = blast && explosive &&
             has_explosive_blast(fire_api, at, g_cfg.burst_radius, direct_molotov);
         const bool on_fire = g_inv.call<bool>(vise::natives::FIRE::IS_ENTITY_ON_FIRE, h);
+        if (on_fire) t.tr.scorched = true;
 
         // Animal attack hits: defer limb cuts until the animal lets go in grip_tick().
         if (src.type == TAnimal && g_cfg.animal_dismember && src.by.valid()) {
@@ -2912,29 +2913,36 @@ void scan()
 
         // ---- Dead Island 2-inspired Locational Trauma Staging (Stage 1 -> Stage 2 -> Stage 3) ----
         // Unarmed/blunt fistfights skip arterial blood & trauma buildup unless MeleeDismember is enabled.
-        // Post-mortem shots (when PostMortem=true) also layer wound decals, exit splatters, and limb trauma.
+        // Post-mortem shots (when PostMortem=true) also layer wound decals, exit splatters, blood lakes, and limb trauma.
         const trauma::Zone zone = part ? trauma::zone_of_limb(part->limb) : trauma::ZTorso;
         const bool allow_trauma = g_cfg.locational_trauma && !is_molotov && (!blunt || g_cfg.melee_dismember);
+        const bool heavy_weapon = src.type == TShotgun || src.type == TBlade || explosive ||
+                                  (src.weapon >= 0 && (kWeapons[src.weapon].cls == PcFifty || kWeapons[src.weapon].cls == PcFull ||
+                                                       kWeapons[src.weapon].cls == PcHeavyBlade));
         bool accum_ready = false;
         if (allow_trauma && (!corpse || g_cfg.post_mortem)) {
             const float build = hit * trauma::buildup_scale(src.type, src.weapon);
             t.tr.dmg[zone] = (std::min)(t.tr.dmg[zone] + build, 2.5f);
 
-            // Stage 1: per-zone damage pack decals + directional static impact splatters.
-            if (t.tr.dmg[zone] >= 0.14f || explosive || src.type == TBlade || src.type == TShotgun) {
+            // Stage 1: per-zone damage pack decals + directional static impact splatters (+ micro-droplet scatter).
+            if (t.tr.dmg[zone] >= 0.14f || explosive || src.type == TBlade || src.type == TShotgun || corpse) {
                 if (t.tr.stage[zone] < 1) t.tr.stage[zone] = 1;
                 if (explosive || src.type == TVehicle) {
                     trauma::apply_multi_zone_wounds(h, t.tr, explosive ? 4 : 2, 1.15f);
+                } else if (zone == trauma::ZTorso) {
+                    const float pmult = src.type == TBlade || src.type == TShotgun ? 1.35f : 1.05f;
+                    trauma::apply_torso_saturation(h, t.tr, pmult);
                 } else {
                     const float pmult = src.type == TBlade || src.type == TShotgun ? 1.25f : 0.95f;
                     trauma::apply_zone_wound(h, t.tr, zone, pmult);
                 }
-                if (g_time - t.tr.last_splat >= 0.25) {
+                if (g_time - t.tr.last_splat >= 0.20) {
                     t.tr.last_splat = g_time;
-                    const int scount = src.type == TShotgun ? 3 : (src.type == TBlade || explosive) ? 2 : 1;
+                    const int scount = src.type == TShotgun ? 3 : (src.type == TBlade || explosive || corpse) ? 2 : 1;
                     const float ssize = src.type == TShotgun ? 0.26f : src.type == TBlade ? 0.22f : 0.18f;
-                    trauma::impact_splatters(h, at, hit_dir, scount, ssize);
+                    trauma::impact_splatters(h, at, hit_dir, scount, ssize, heavy_weapon || corpse);
                 }
+                if (corpse) trauma::corpse_blood_lake(h, t.tr, at);
             }
 
             // Stage 2: bone-attached arterial bleeding + engine compound-fracture/mangled limb (15..22) + functional maiming.
@@ -2970,6 +2978,7 @@ void scan()
         cut_push::Vec blast_centre{};
         if (blast && explosive) has_blast_centre = find_blast(flat3(at), blast_centre);
 
+        bool is_partial_cut = false;
         if (g_cfg.dismemberment && !is_molotov && !melee_blocked && tune.cut) {
             if (direct_blast && (clears(TpTorso) || hit >= kBurstHit)) {
                 limbs = g_cfg.partial_limb_damage ? game::burst_mask : game::burst_mask_clean;
@@ -2989,6 +2998,38 @@ void scan()
                                             : part->limb;
                 limbs = 1ull << target_limb;
                 what = target_limb == game::HeadBlast ? "head (obliterated)" : part->name;
+            } else if (tp == TpTorso && allow_trauma && g_cfg.accumulative_dismember && heavy_weapon && src.dist < 4.5f &&
+                       (!corpse || g_cfg.post_mortem)) {
+                // Point-blank shotgun / heavy-rifle / heavy-blade torso blasts spill over into adjacent shoulders/arms/head
+                // so repeated chest/back blasts physically shred a body instead of leaving all 4 limbs intact.
+                if (t.tr.torso_blasts < 255) ++t.tr.torso_blasts;
+                if (corpse && src.type == TShotgun && t.tr.torso_blasts >= 3) {
+                    limbs = g_cfg.partial_limb_damage ? game::burst_mask : game::burst_mask_clean;
+                    what = "whole body (point-blank shred)";
+                } else if (t.tr.dmg[trauma::ZTorso] >= 0.70f || (corpse && t.tr.torso_blasts >= 2) ||
+                           (src.type == TShotgun && src.dist < 3.0f && hit >= 0.55f)) {
+                    const int hbit = trauma::head_bit_for(src.type, src.weapon, false);
+                    const int cands[5] = {game::LUpperArm, game::RUpperArm, game::LThigh, game::RThigh, hbit};
+                    const int limit = (corpse || now <= 0) ? 5 : 2; // living spillover takes shoulders/arms first so victim bleeds out
+                    const int start = int(g_rng.next() * float(limit)) % limit;
+                    for (int k = 0; k < limit; ++k) {
+                        const int lb = cands[(start + k) % limit];
+                        if (limb_gone(t.cut, lb)) continue;
+                        const int pbit = trauma::partial_bit_for(lb);
+                        if (g_cfg.partial_limb_damage && pbit >= 15 && !(t.mangled & (1ull << pbit)) &&
+                            t.tr.torso_blasts == 1 && !corpse) {
+                            limbs = 1ull << pbit;
+                            is_partial_cut = true;
+                            cut_part = part_of_limb(lb);
+                            what = "mangled shoulder (torso blast spillover)";
+                        } else {
+                            limbs = 1ull << lb;
+                            cut_part = part_of_limb(lb == game::HeadBlast ? game::Head : lb);
+                            what = (lb == game::Head || lb == game::HeadBlast) ? "head (torso blast spillover)" : limb_name(lb);
+                        }
+                        break;
+                    }
+                }
             } else if (src.type == TVehicle && tp == TpTorso && g_time >= t.next_strike) {
                 // Fast bumper strike: take the limb nearest the bumper; fallback to slow wheel-crush accumulator.
                 if (const BonePart* sp = struck_part(h, at, src.by, t.cut, hit, tune)) {
@@ -3023,7 +3064,7 @@ void scan()
         // Compose per-weapon Tune::chance with global DismemberChance (0..100%).
         const float combined_chance = tune.chance * std::clamp(g_cfg.dismember_chance, 0.f, 100.f);
         const bool rolled_off = limbs && combined_chance < 99.9f && g_rng.next() * 100.f >= combined_chance;
-        if (rolled_off) limbs = 0;
+        if (rolled_off) { limbs = 0; is_partial_cut = false; }
 
         const bool whole = (limbs == game::burst_mask || limbs == game::burst_mask_clean);
         const uint64_t wanted = limbs;
@@ -3032,7 +3073,6 @@ void scan()
         limbs &= ~t.cut;
 
         // If full sever did not fire, try Stage 2 engine compound-fracture / partial mangled limb (bits 15..22)!
-        bool is_partial_cut = false;
         if (!limbs && g_cfg.dismemberment && g_cfg.partial_limb_damage && allow_trauma && !melee_blocked &&
             tune.cut && part && part->limb >= game::LHand && t.tr.stage[zone] >= 2 && !limb_gone(t.cut, part->limb)) {
             const int pbit = trauma::partial_bit_for(part->limb);
@@ -3073,25 +3113,30 @@ void scan()
                                                    has_blast_centre ? &blast_centre : nullptr, whole, hit, vfx_dir);
         vise::Vec3 vfx_pos = bpos;
         if (cut_part && cut_part != part) bone_position(h, cut_part->bone, vfx_pos);
-        const uint32_t effect_hash = (g_cfg.partial_limb_damage && (on_fire || explosive))
+        const bool charred = on_fire || t.tr.scorched || explosive;
+        const uint32_t effect_hash = (g_cfg.partial_limb_damage && charred)
                                          ? game::kEffectCharred
                                          : game::kEffectDefault;
         const int result = game::submit(id, g_player_id, limbs, push, &vfx_pos, &vfx_dir, effect_hash);
         if (result == 1) {
             if (is_partial_cut) {
                 t.mangled |= limbs;
-                if (g_cfg.arterial_bleeding) trauma::add_arterial_bleed(h, t.tr, zone, 0.65f);
-                if (g_cfg.blood_pools) trauma::impact_splatters(h, at, vfx_dir, 2, 0.24f);
+                if (g_cfg.arterial_bleeding && !corpse) trauma::add_arterial_bleed(h, t.tr, zone, 0.65f);
+                if (g_cfg.blood_pools) trauma::impact_splatters(h, at, vfx_dir, 2, 0.24f, true);
+                if (g_cfg.partial_limb_damage && (on_fire || t.tr.scorched))
+                    g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_RENDER_SCORCHED, h, true);
             } else {
                 t.cut |= limbs;
                 t.tr.stage[zone] = 3;
                 ++g_bursts;
                 queue_aftermath(h, limbs, whole, now > 0);
-                if (g_cfg.arterial_bleeding && !whole && !(limbs & kHeadMask))
+                if (g_cfg.arterial_bleeding && !corpse && !whole && !(limbs & kHeadMask))
                     trauma::add_arterial_bleed(h, t.tr, zone, 0.85f);
-                if (g_cfg.blood_pools)
-                    trauma::impact_splatters(h, at, vfx_dir, whole ? 4 : 2, whole ? 0.34f : 0.26f);
-                if (g_cfg.partial_limb_damage && (on_fire || (explosive && whole)))
+                if (g_cfg.blood_pools) {
+                    trauma::impact_splatters(h, at, vfx_dir, whole ? 4 : 2, whole ? 0.34f : 0.26f, true);
+                    if (corpse) trauma::corpse_blood_lake(h, t.tr, at);
+                }
+                if (g_cfg.partial_limb_damage && (on_fire || t.tr.scorched || (explosive && whole)))
                     g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_RENDER_SCORCHED, h, true);
             }
         }

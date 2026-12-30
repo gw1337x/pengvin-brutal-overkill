@@ -1,5 +1,5 @@
 name = "Brutal Overkill"
-version = "1.2.1"
+version = "1.2.2"
 author = "WinterMeat, Brutal fork by gw1337x"
 description = "Locational trauma & gore overhaul: staged per-zone wounds, compound fractures, arterial bleeding, functional maiming, head & heart instant kills, directional dismemberment, and seamless kill slow-mo."
 library = "libbrutal_overkill.so"

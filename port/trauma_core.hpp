@@ -32,13 +32,16 @@ struct PedTrauma {
     float dmg[kZones]{};         // accumulated trauma per zone (0..2+)
     uint8_t stage[kZones]{};     // 0 intact, 1 wounded, 2 mangled/maimed, 3 severed
     uint8_t pack_hits[kZones]{}; // damage pack applications per zone (capped to avoid decal spam)
+    uint8_t torso_blasts = 0;    // point-blank heavy torso blasts for adjacent limb/corpse spillover
     double last_pack[kZones]{};
     float bleed_intensity = 0.f; // active _SET_BLEEDING_WOUND_EFFECT_ON_PED intensity (0..1)
     bool bleeding_set = false;
     bool disarmed = false;
     bool crippled = false;
     bool prop_knocked = false;
+    bool scorched = false;       // ped was on fire / charred: keep using charred gore variants
     double last_splat = -100.0;
+    double last_corpse_pool = -100.0;
     double last_flinch = -100.0;
     double last_trail = -100.0;
     vise::Vec3 last_trail_pos{};
@@ -139,8 +142,10 @@ inline void static_splat(const vise::Vec3& floor_pos, float size)
 }
 
 // Directional exit/impact ground splatter burst behind the hit along `dir`.
+// When `heavy_scatter` is true (shotguns, blades, heavy calibers, blasts, or corpse mutilation), fans out
+// 6-9 fine crimson micro-droplets (0.07-0.14 m) across a wider cone on top of the core exit splatters.
 inline void impact_splatters(const vise::NativeHandle& ped, const vise::Vec3& body_pos, const cut_push::Vec& dir,
-                             int count, float base_size)
+                             int count, float base_size, bool heavy_scatter = false)
 {
     if (!g_cfg.blood_pools || !g_cfg.arterial_bleeding || count <= 0) return;
     const float h = g_inv.call<float>(vise::natives::ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND, ped);
@@ -157,6 +162,29 @@ inline void impact_splatters(const vise::NativeHandle& ped, const vise::Vec3& bo
         const vise::Vec3 p{body_pos.x + d.x * fwd + side.x * lat, body_pos.y + d.y * fwd + side.y * lat, floor_z};
         static_splat(p, base_size * (0.7f + 0.6f * g_rng.next()));
     }
+    if (heavy_scatter) {
+        const int drops = 6 + int(g_rng.next() * 4.f); // 6..9 crisp micro-droplets
+        for (int i = 0; i < drops; ++i) {
+            const float fwd = (g_rng.next() - 0.15f) * 1.85f;
+            const float lat = (g_rng.next() - 0.5f) * 1.60f;
+            const vise::Vec3 p{body_pos.x + d.x * fwd + side.x * lat, body_pos.y + d.y * fwd + side.y * lat, floor_z};
+            static_splat(p, 0.07f + 0.07f * g_rng.next());
+        }
+    }
+}
+
+// Spawn a real spreading blood pool under a mutilated downed body (rate-limited to avoid pool churn).
+inline void corpse_blood_lake(const vise::NativeHandle& ped, PedTrauma& tr, const vise::Vec3& body_pos)
+{
+    if (!g_cfg.blood_pools || !g_cfg.arterial_bleeding) return;
+    if (g_time - tr.last_corpse_pool < 0.60) return;
+    tr.last_corpse_pool = g_time;
+    const float h = g_inv.call<float>(vise::natives::ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND, ped);
+    const float floor_z = body_pos.z - (std::isfinite(h) && h > 0.f && h < 4.f ? h : 0.f) + 0.02f;
+    const float a = g_rng.next() * 6.2831853f;
+    const float r = 0.25f * g_rng.next();
+    const vise::Vec3 p{body_pos.x + std::cos(a) * r, body_pos.y + std::sin(a) * r, floor_z};
+    g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS, p);
 }
 
 // Attach or intensify the engine's live bone-tracked arterial bleeding wound on `ped`.
@@ -180,11 +208,28 @@ inline void add_arterial_bleed(const vise::NativeHandle& ped, PedTrauma& tr, Zon
 // Apply a single zone damage pack (rate-limited per zone to avoid redundant queues).
 inline void apply_zone_wound(const vise::NativeHandle& ped, PedTrauma& tr, Zone z, float mult)
 {
-    if (tr.pack_hits[z] >= 5 || g_time - tr.last_pack[z] < 0.25) return;
+    const uint8_t cap = (z == ZTorso) ? 8 : 5;
+    if (tr.pack_hits[z] >= cap || g_time - tr.last_pack[z] < 0.20) return;
     tr.last_pack[z] = g_time;
-    ++tr.pack_hits[z];
-    const uint32_t pack = pack_for_zone(z, g_rng.next());
+    const uint8_t hit_no = tr.pack_hits[z]++;
+    const uint32_t pack = pack_for_zone(z, (hit_no & 1) ? 0.8f : 0.2f);
     g_inv.invoke_void(vise::natives::PED::APPLY_PED_DAMAGE_PACK, ped, pack, 0.f, std::clamp(mult, 0.3f, 1.6f));
+}
+
+// Saturate both sides of the torso (and bleed into adjacent shoulders/neck under heavy trauma).
+inline void apply_torso_saturation(const vise::NativeHandle& ped, PedTrauma& tr, float mult)
+{
+    if (tr.pack_hits[ZTorso] < 8 && g_time - tr.last_pack[ZTorso] >= 0.20) {
+        tr.last_pack[ZTorso] = g_time;
+        const float m = std::clamp(mult, 0.4f, 1.6f);
+        g_inv.invoke_void(vise::natives::PED::APPLY_PED_DAMAGE_PACK, ped, kPackLeftChest, 0.f, m);
+        g_inv.invoke_void(vise::natives::PED::APPLY_PED_DAMAGE_PACK, ped, kPackRightChest, 0.f, m);
+        tr.pack_hits[ZTorso] = static_cast<uint8_t>((std::min)(int(tr.pack_hits[ZTorso]) + 2, 8));
+    }
+    if (tr.dmg[ZTorso] >= 0.70f) {
+        const Zone adj[3] = {ZLArm, ZRArm, ZHead};
+        apply_zone_wound(ped, tr, adj[int(g_rng.next() * 3.f) % 3], mult * 0.9f);
+    }
 }
 
 // Apply multi-zone wounds across the ped (used on explosions and heavy vehicle impacts).
