@@ -1,6 +1,6 @@
 // Modified by gw1337x, 2026-12-21: this is the Brutal Overkill fork of WinterMeat's Overkill 1.3.0 (GPL-3.0-only).
 // Changes: pistol-whip and bare-fist detection, blunt/blade dismemberment switches, dismemberment chance and damage
-// threshold scale, seamless kill slow motion, Brutal Fistfights (melee damage ramp, hit-stop, blood), live host settings.
+// threshold scale, seamless kill slow motion, ambient corpse retention, and live host settings.
 //
 // Overkill core: shared by the standalone overkill.asi and by plugins that bundle it
 // (Quicksilver World Controls). GTA VI 1.0.2.1, VISE.
@@ -78,7 +78,7 @@ typedef const OverkillGoreV1*(VISE_CALL* OverkillGoreGetV1)(void);
 
 namespace overkill {
 
-inline constexpr const char* kVersion = "1.1.7 (Brutal Overkill, based on Overkill 1.3.0)";
+inline constexpr const char* kVersion = "1.1.8 (Brutal Overkill, based on Overkill 1.3.0)";
 
 namespace {
 
@@ -102,7 +102,7 @@ constexpr const char* kKillNames[5] = {"driving", "headshot", "gunshot", "explos
 
 struct Config {
     bool enabled = true;
-    bool dismemberment = true;   // master switch for limb/explosion dismemberment (off = Brutal Fistfights / slow-mo only)
+    bool dismemberment = true;   // master switch for limb/explosion dismemberment (off = kill slow-mo only)
     bool explosions = true;
     bool vehicles = true;
     bool gunshots = true;        // gunshots and any other cause
@@ -151,20 +151,6 @@ struct Config {
     float dismember_chance = 100.f;       // global % chance for qualifying cuts (0..100)
     float damage_threshold_scale = 1.0f;  // multiplier on part damage thresholds (0.25..3.0)
     bool seamless_slowmo = true;          // smooth kill slow-mo without hijacking camera when KillCam is off
-    bool brutal_fistfights = true;        // dynamic melee damage scaling for longer, heavier fistfights
-    float melee_start_scale = 0.25f;      // starting melee damage multiplier (0.00..1.00)
-    float melee_step_pct = 5.f;           // percentage points added per landed melee hit (0..100)
-    float melee_max_pct = 100.f;          // max melee damage percentage cap (1..100)
-    float melee_reset_ms = 3500.f;        // inactivity ms before melee combo resets (500..10000)
-    bool melee_training = false;          // sparring mode: heavily reduces melee damage for you and NPCs
-    bool melee_facial_injuries = true;    // progressive facial bruising/blood damage packs during fistfights
-    bool melee_blood_pools = false;       // optional small bounded ground blood splats during fistfights (off by default)
-    bool melee_hitstop = true;            // brief impact slow-mo on landed player melee strikes
-    float hitstop_duration_ms = 30.f;     // melee hit-stop duration in ms (10..150)
-    float hitstop_scale_pct = 25.f;       // simulation speed % during melee hit-stop (5..90)
-    float hitstop_cooldown_ms = 400.f;    // minimum ms between melee hit-stop pulses (0..2000)
-    bool hitstop_strong_only = true;      // only trigger hit-stop on strong hits >= threshold
-    float hitstop_strong_threshold = 20.f;// minimum pre-refund raw damage for strong hit-stop (1..100)
     bool keep_corpses = false;            // retain nearby ambient corpses before releasing to engine cleanup
     float corpse_seconds = 180.f;         // seconds to retain claimed ambient corpses (10..900)
     float max_corpses = 24.f;             // max simultaneously retained ambient corpses (1..32)
@@ -172,7 +158,6 @@ struct Config {
     int ini_changes = 0;        // when overkill.ini is edited by hand while the game runs: IniChanges order
 } g_cfg;
 bool g_setup_done = false; // the setup guide was finished or closed once (SetupDone; kept out of presets)
-bool g_training_applied = false; // whether AI melee damage modifier is lowered for sparring mode
 enum IniChanges { IniAsk, IniAlways, IniOff };
 constexpr const char* kIniChangesKeys[3] = {"Ask", "Always", "Off"};
 
@@ -793,8 +778,7 @@ constexpr uintptr_t scale_rva = 0x06DD88F4;      // the scripts' time scale (flo
 constexpr uintptr_t scale_lock_rva = 0x098F8278; // SET_TIME_SCALE's lock byte (as Quicksilver clears it)
 bool active = false;
 double fine_hold_until = 0;
-bool is_hitstop = false; // the slowdown running is a melee hit-stop: a kill may take over from it
-double started = 0, next_allowed = 0, next_hitstop_allowed = 0, last_shot = -100, cam_last = 0;
+double started = 0, next_allowed = 0, last_shot = -100, cam_last = 0;
 float last_set = 1.f, hold = 0;
 float cur_speed = .25f, cur_recover = .25f, cur_cooldown = 2.f;
 uint32_t rng = 0x5EED1234u;
@@ -1032,12 +1016,11 @@ int kill_kind(const vise::NativeHandle& victim, const vise::NativeHandle& player
 }
 void on_kill(const vise::NativeHandle& victim, const vise::NativeHandle& player, bool bleeding, bool head)
 {
-    const bool over_hitstop = active && is_hitstop;
-    if ((!g_cfg.kill_cam && !g_cfg.seamless_slowmo) || (active && !over_hitstop) || g_time < next_allowed || !player.valid()) return;
+    if ((!g_cfg.kill_cam && !g_cfg.seamless_slowmo) || active || g_time < next_allowed || !player.valid()) return;
     float now = 0;
     if (!read_scale(now)) return;
-    // another script or mod has the game's speed (during a hit-stop it should be the one that set)
-    if (over_hitstop ? std::fabs(now - last_set) > .02f : (now < .99f || now > 1.01f)) return;
+    // another script or mod has the game's speed
+    if (now < .99f || now > 1.01f) return;
     const auto a = g_inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, victim, true);
     const auto b = g_inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, player, true);
     const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
@@ -1053,7 +1036,6 @@ void on_kill(const vise::NativeHandle& victim, const vise::NativeHandle& player,
         return;
     }
     active = true;
-    is_hitstop = false;
     started = g_time;
     cur_speed = g_cfg.slowmo_speed;
     cur_recover = g_cfg.slowmo_recover;
@@ -1079,33 +1061,12 @@ void on_kill(const vise::NativeHandle& victim, const vise::NativeHandle& player,
                         g_cfg.kill_cam ? (adv ? "advanced kill cam" : "basic kill cam") : "seamless slow-mo",
                         cur_speed, cam ? "" : " without camera");
 }
-void trigger_hitstop(float speed, float duration_s, float cooldown_s)
-{
-    if (!g_cfg.melee_hitstop || active || g_time < next_hitstop_allowed) return;
-    float now = 0;
-    if (!read_scale(now) || now < .99f || now > 1.01f) return;
-    fine_time::set(true);
-    if (!fine_time::patched) return; // avoid 1/30 s step freeze when fine_time is unavailable
-    fine_hold_until = g_time + 4.0;
-    active = true;
-    is_hitstop = true;
-    adv = false;
-    started = g_time;
-    hold = duration_s;
-    frozen_for = 0;
-    cur_speed = speed;
-    cur_recover = (std::min)(.04f, duration_s);
-    cur_cooldown = cooldown_s;
-    set_scale(cur_speed);
-}
 void end()
 {
     release_cam();
     active = false;
     fine_hold_until = g_time + 4.0;
-    // each has its own cooldown: a punch never holds back a kill's slow motion
-    (is_hitstop ? next_hitstop_allowed : next_allowed) = g_time + cur_cooldown;
-    is_hitstop = false;
+    next_allowed = g_time + cur_cooldown;
 }
 void tick()
 {
@@ -1140,20 +1101,11 @@ void stop()
 {
     release_cam();
     if (active) set_scale(1.f);
-    active = is_hitstop = false;
+    active = false;
     fine_hold_until = 0;
     fine_time::set(false);
 }
 } // namespace slowmo
-
-// Progressive facial bruising & blood decals for Brutal Fistfights.
-void apply_facial_injury(const vise::NativeHandle& ped, int hits)
-{
-    if (!g_cfg.melee_facial_injuries || hits < 2) return;
-    // Verified 1.0.2.1 head/neck wound pack hash from vfxbloodinfo (applied with delay=0.0, mult=1.0).
-    constexpr uint32_t kHeadNeckPack = 0xCE0CA3B7u;
-    g_inv.invoke_void(vise::natives::PED::APPLY_PED_DAMAGE_PACK, ped, kHeadNeckPack, 0.0f, 1.0f);
-}
 
 // Optional ambient-only corpse retention (off by default). Only retains street population types 1..5,
 // never story mission (7) or scripted scene (8) peds, and releases everything on expiry, range, or disable.
@@ -1508,12 +1460,12 @@ constexpr uint32_t kGroupMg = 0x451B04BC, kGroupPistol = 0x18D5FA97, kGroupRepea
                    kGroupSmg = 0xC6E9A5C5, kGroupSniper = 0xB7BBD827, kGroupMelee = 0xD49321D4,
                    kGroupThrown = 0x5C4C5883, kGroupHeavy = 0xA27A4F9F, kGroupLauncher = 0x992827F7;
 
-// How hard a weapon hits, in real-world terms; each class has a Realistic Weapons and a Rockstar Weapons tuning.
+// How hard a weapon hits, in real-world terms; each class has a Realistic Weapons and a default weapon tuning.
 enum PClass { PcNone, PcSmall, PcPistol, PcMagnum, PcIntermediate, PcFull, PcFifty, PcBuck, PcSawn, PcLongBuck,
               PcExplosive, PcHeavyBlade, PcKnife, PcHeavyBlunt, PcVehicle };
 
 struct WeaponDef { uint32_t hash; const char* name; WType type; PClass cls; };
-// GTA VI 1.0.2.1 weapons (hashes as the game gives them) and the closest real-world equivalent's power.
+// Title 1.0.2.1 weapons (hashes as the title gives them) and the closest real-world equivalent's power.
 // `type` is the expected type: the game's own group decides at runtime.
 constexpr WeaponDef kWeapons[] = {
     {0x63701876u, "Duke 1922", TPistol, PcPistol},            {0x29EB8AE0u, "Fairview Kalinga .50", TPistol, PcMagnum},
@@ -1566,7 +1518,7 @@ constexpr WeaponDef kWeapons[] = {
 constexpr int kWeaponCount = int(sizeof kWeapons / sizeof kWeapons[0]);
 // the class a type's own settings come from
 // Each weapon's damage per hit as the game sets it (its weapon data, 1.0.2.1: packs.rpf), and shotgun pellets per
-// shot. Rockstar Weapons follows these, and a hit on a corpse counts as this share of a person's 150 health.
+// shot. Default weapon tuning follows these, and a hit on a corpse counts as this share of a person's 150 health.
 struct GameDamage { uint32_t hash; float damage; int pellets; };
 constexpr GameDamage kGameDamage[] = {
     {0x63701876u, 40.f, 1}, {0x29EB8AE0u, 60.f, 1}, {0xB46F4EFEu, 23.f, 1}, {0x362C337Eu, 23.f, 1},
@@ -1602,7 +1554,7 @@ constexpr PClass kTypeClass[kTypes] = {PcPistol, PcMagnum, PcPistol, PcPistol, P
                                        PcVehicle, PcNone};
 
 // The two built-in tunings. Realistic Weapons: what the closest real weapon could plausibly do (most guns never take a
-// limb off). Rockstar Weapons: the same order of power, scaled so every gun can cut given a heavy enough hit.
+// limb off). Default weapon tuning: the same order of power, scaled so every gun can cut given a heavy enough hit.
 Tune class_tune(PClass c, bool scaled)
 {
     constexpr float N = kNever;
@@ -1654,7 +1606,7 @@ Tune class_tune(PClass c, bool scaled)
         if (scaled) set({.5f, .35f, .35f, .45f, .35f, .35f, .45f, .4f}); else set({.8f, .6f, .6f, .7f, .6f, .6f, .7f, .6f});
         t.drop = .75f; break;
     }
-    // Rockstar Weapons: every gun has the same, fairly low bar, so what the game makes each gun's hit do (its own
+    // Default weapon tuning: every gun has the same, fairly low bar, so what the title makes each gun's hit do (its own
     // damage, the body part's multiplier, range) ranks them: a magnum or a rifle round takes a limb, a .22 rarely.
     // Falloff and how limbs come off stay per kind (shotgun pellets still spread past close range).
     if (scaled && c >= PcSmall && c <= PcLongBuck && c != PcExplosive) set({.45f, .12f, .2f, .35f, .12f, .2f, .35f, .4f});
@@ -1807,22 +1759,14 @@ struct Tracked {
     double seen_at = 0;     // when the scan first saw it (just spawned: health still being set up)
     double dead_at = 0;     // when it died (0: alive)
     bool corpse_ready = false; // damage from before the death has been cleared: later hits are hits on the corpse
-    int melee_hits = 0;     // landed player melee strikes in current fight
-    int melee_splats = 0;   // bounded fistfight blood splats spawned for this ped
-    double last_melee_at = 0;
-    double last_splat_at = -100; // last blood added by a melee strike
     double last_veh_at = -100;   // rolling window for vehicle crush accumulation
     double last_veh_cut_at = -100; // cooldown between vehicle crush cuts on the same ped/corpse
     float veh_dmg = 0.f;
-    bool spared_cached = false;
-    double spared_checked_at = -100;
 };
 std::vector<Tracked> g_peds;
 int g_bursts = 0;
 uint32_t g_player_id = game::invalid_ped; // attacker credited for bursts
 double g_settle_until = 0;                // health changes are not damage until then (loading, reload after death)
-vise::NativeHandle g_last_melee_ped{};
-double g_last_melee_at = -100;
 
 // Story characters: the game's persistent characters (its named cast), and anyone it has made undamageable.
 bool is_story(const vise::NativeHandle& h)
@@ -1846,142 +1790,6 @@ bool spared(const vise::NativeHandle& h, vise::NativeHandle partner = {}, vise::
     const vise::NativeHandle g = vise::game::Ped(g_inv, h).get_ped_group_index();
     return g.valid() && g.lo == group.lo && g.hi == group.hi;
 }
-
-// Native engine pre-damage melee scaling via PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE(player, DamageType::MELEE=2, mult).
-// Scales player unarmed/blunt (and blade in training mode) damage inside Damage_ScaleByAttackerModifiers BEFORE
-// Damage_ApplyToHealth, avoiding post-hit health-bar yoyo and premature injured/flee/knockout transitions.
-namespace melee_scale {
-constexpr int32_t kDamageTypeMelee = 2;
-constexpr float kEngineMinScale = 0.05f;
-bool active = false;
-vise::NativeHandle ped{};
-float orig_mod = 1.0f;
-float applied_mod = 1.0f;
-float last_written = 1.0f;
-double next_refresh = 0;
-
-inline bool same_ped(const vise::NativeHandle& h)
-{
-    return h.valid() && ped.valid() && h.lo == ped.lo && h.hi == ped.hi;
-}
-
-void restore()
-{
-    if (!active) return;
-    if (ped.valid() && g_inv.call<bool>(vise::natives::ENTITY::DOES_ENTITY_EXIST, ped)) {
-        // Only restore if a title script has not overwritten the modifier underneath us.
-        bool script_changed = false;
-        if (auto got = g_inv.try_call<float>(vise::natives::PED::_GET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE, ped, kDamageTypeMelee)) {
-            if (std::isfinite(*got) && std::fabs(*got - last_written) > 1e-3f) script_changed = true;
-        }
-        if (!script_changed) {
-            g_inv.invoke_void(vise::natives::PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE, ped, kDamageTypeMelee, orig_mod);
-        }
-    }
-    active = false;
-    ped = {};
-    orig_mod = 1.0f;
-    applied_mod = 1.0f;
-    last_written = 1.0f;
-    next_refresh = 0;
-}
-
-void update(const vise::NativeHandle& player, vise::NativeHandle partner, vise::NativeHandle your_group)
-{
-    if (!g_cfg.enabled || (!g_cfg.brutal_fistfights && !g_cfg.melee_training) || !player.valid()) {
-        restore();
-        return;
-    }
-    if (active && !same_ped(player)) restore();
-    uint32_t cur_w = 0;
-    if (auto w = vise::game::Weapon(g_inv).current_weapon(player)) cur_w = *w;
-    const int wt = weapon_type(cur_w);
-    const bool is_unarmed_or_blunt = cur_w == 0 || cur_w == 0x5595784Fu || wt == TBlunt;
-    const bool want = g_cfg.melee_training ? (is_unarmed_or_blunt || wt == TBlade)
-                                           : (g_cfg.brutal_fistfights && is_unarmed_or_blunt);
-    if (!want) {
-        restore();
-        return;
-    }
-    float desired = 1.0f;
-    if (g_cfg.melee_training) {
-        desired = 0.10f;
-    } else {
-        const float max_s = std::clamp(g_cfg.melee_max_pct * 0.01f, 0.01f, 1.0f);
-        const float start_s = (std::min)(max_s, std::clamp(g_cfg.melee_start_scale, 0.0f, 1.0f));
-        const float step_s = std::clamp(g_cfg.melee_step_pct * 0.01f, 0.0f, 1.0f);
-        const double reset_s = std::clamp(double(g_cfg.melee_reset_ms), 500.0, 10000.0) * 0.001;
-        auto target = g_inv.call<vise::NativeHandle>(vise::natives::PED::GET_MELEE_TARGET_FOR_PED, player);
-        bool leave_unscaled = false;
-        int hits = 0;
-        if (target.valid()) {
-            bool matched = false;
-            for (auto& t : g_peds) {
-                if (t.id && t.handle.valid() && t.handle.lo == target.lo && t.handle.hi == target.hi) {
-                    matched = true;
-                    if (t.skip) {
-                        leave_unscaled = true; // animals / non-human peds keep stock damage
-                    } else {
-                        if (g_time - t.spared_checked_at > 2.0) {
-                            t.spared_cached = spared(target, partner, your_group);
-                            t.spared_checked_at = g_time;
-                        }
-                        if (t.spared_cached) leave_unscaled = true; // story characters & companions keep stock damage
-                        else if (g_time - t.last_melee_at <= reset_s) hits = t.melee_hits;
-                    }
-                    break;
-                }
-            }
-            if (!matched) {
-                if (!g_inv.call<bool>(vise::natives::PED::IS_PED_HUMAN, target) || spared(target, partner, your_group))
-                    leave_unscaled = true;
-            }
-        } else if (g_last_melee_ped.valid() && g_time - g_last_melee_at <= reset_s) {
-            // Free swing with no target lock: ramp from the most recently struck non-spared opponent.
-            for (const auto& t : g_peds) {
-                if (t.id && !t.skip && !t.spared_cached && t.handle.valid() &&
-                    t.handle.lo == g_last_melee_ped.lo && t.handle.hi == g_last_melee_ped.hi) {
-                    if (g_time - t.last_melee_at <= reset_s) hits = t.melee_hits;
-                    break;
-                }
-            }
-        }
-        desired = leave_unscaled ? 1.0f : (std::max)(kEngineMinScale, (std::min)(max_s, start_s + step_s * float(hits)));
-    }
-    if (!active) {
-        float cur = 1.0f;
-        if (auto got = g_inv.try_call<float>(vise::natives::PED::_GET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE, player, kDamageTypeMelee)) {
-            if (std::isfinite(*got) && *got >= 0.0f && *got <= 10.0f) cur = *got;
-        }
-        ped = player;
-        orig_mod = cur;
-        active = true;
-        applied_mod = -1.0f; // force initial write
-        last_written = cur;
-    } else if (std::fabs(desired - applied_mod) > 1e-4f || g_time >= next_refresh) {
-        // Respect script-driven modifier changes (including 0.0 disabled melee) made while we are active.
-        if (auto got = g_inv.try_call<float>(vise::natives::PED::_GET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE, player, kDamageTypeMelee)) {
-            if (std::isfinite(*got) && *got >= 0.0f && *got <= 10.0f && std::fabs(*got - last_written) > 1e-3f) {
-                orig_mod = *got;
-                last_written = *got;
-            }
-        }
-    }
-    if (orig_mod <= 0.0f) {
-        applied_mod = 1.0f;
-        last_written = 0.0f;
-        next_refresh = g_time + 2.0;
-        return;
-    }
-    if (std::fabs(desired - applied_mod) > 1e-4f || g_time >= next_refresh) {
-        const float out = orig_mod * desired;
-        g_inv.invoke_void(vise::natives::PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE, player, kDamageTypeMelee, out);
-        applied_mod = desired;
-        last_written = out;
-        next_refresh = g_time + 2.0;
-    }
-}
-} // namespace melee_scale
 
 // What hurt a ped: the weapon's type and listed weapon (or vehicle, explosion), and how far away it was.
 struct Source { int type = TOther; int weapon = -1; uint32_t hash = 0; float dist = 0; bool is_melee = false; bool by_player = false;
@@ -2070,14 +1878,6 @@ void scan()
         partner = vise::game::Protagonist(g_inv).get_partner_ped();
         if (player.valid()) your_group = vise::game::Ped(g_inv, player).get_ped_group_index();
     }
-    // Snapshot the engine melee multiplier that was active while this tick's damage happened before updating it
-    // for the next strike (avoids double-refunding if the target or weapon changed on this tick).
-    const bool prev_scale_active = melee_scale::active && melee_scale::same_ped(player);
-    const float prev_scale_mod = melee_scale::applied_mod;
-    const bool player_in_melee = player.valid() && (prev_scale_active ||
-        g_inv.call<bool>(vise::natives::PED::IS_PED_IN_MELEE_COMBAT, player) ||
-        g_inv.call<bool>(vise::natives::PED::IS_PED_PERFORMING_MELEE_ACTION, player, int32_t(1), uint32_t(0)));
-    melee_scale::update(settling ? vise::NativeHandle{} : player, partner, your_group);
     for (uint32_t i = 0; i < pool.capacity; ++i) {
         uint32_t id = 0;
         Tracked& t = g_peds[i];
@@ -2140,9 +1940,8 @@ void scan()
         const bool small_hit = !corpse && drop < kSmallestHit * t.max_health;
         const bool by_vehicle = g_inv.call<bool>(vise::natives::ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE, h);
         const bool by_ped = g_inv.call<bool>(vise::natives::ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED, h);
-        const bool allow_small = by_ped && (g_cfg.melee_training || g_cfg.brutal_fistfights) && player_in_melee;
         const bool allow_small_veh = g_cfg.dismemberment && by_vehicle;
-        if (small_hit && !allow_small && !allow_small_veh) {
+        if (small_hit && !allow_small_veh) {
             // too small to matter: forget who did it, so an old hit can't vouch for a later health change
             g_inv.invoke_void(vise::natives::ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, h);
             continue;
@@ -2150,14 +1949,10 @@ void scan()
         if (g_time < t.hold_until) continue; // a bite cut it just now: not cut twice
         if (settling || g_time - t.seen_at < 3.0) continue; // just spawned or reloaded: health being set, not damage
         if (spared(h, partner, your_group)) {
-            t.spared_cached = true;
-            t.spared_checked_at = g_time;
             if (g_cfg.log && !corpse) logf(VISE_LOG_INFO, "overkill: %d of %d health off your partner, a companion or a story character -> spared", drop, t.max_health);
             g_inv.invoke_void(vise::natives::ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, h);
             continue;
         }
-        t.spared_cached = false;
-        t.spared_checked_at = g_time;
 
         // find out what did it, and with what
         const auto at = g_inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, h, true);
@@ -2177,71 +1972,6 @@ void scan()
 
         uint32_t raw_bone = 0;
         const BonePart* part = hit_part(h, raw_bone);
-
-        // Brutal Fistfights: dynamic melee damage scaling, sparring mode, hit-stop, facial injuries, and optional splats.
-        const bool is_fist_or_blunt = (src.type == TBlunt && src.is_melee) || (src.unarmed && src.is_melee);
-        const bool is_training_melee = g_cfg.melee_training && (is_fist_or_blunt || src.type == TBlade);
-        if ((is_fist_or_blunt || is_training_melee) && src.by_player && !corpse) {
-            const double reset_s = std::clamp(double(g_cfg.melee_reset_ms), 500.0, 10000.0) * 0.001;
-            if (g_time - t.last_melee_at > reset_s) t.melee_hits = 0;
-            ++t.melee_hits;
-            t.last_melee_at = g_time;
-            g_last_melee_ped = h;
-            g_last_melee_at = g_time;
-            const bool is_pistol_whip = src.type == TBlunt && is_firearm_type(weapon_type(src.hash));
-            const bool engine_scaled = prev_scale_active && !is_pistol_whip &&
-                                       (src.unarmed || src.type == TBlunt || (g_cfg.melee_training && src.type == TBlade));
-            const float applied = engine_scaled ? prev_scale_mod : 1.0f;
-            const int32_t raw_drop = (applied < 0.99f && applied > 0.01f) ? int32_t(float(drop) / applied + 0.5f) : drop;
-            float want_scale = 1.0f;
-            if (g_cfg.melee_training) {
-                want_scale = 0.10f;
-            } else if (g_cfg.brutal_fistfights && is_fist_or_blunt) {
-                const float max_s = std::clamp(g_cfg.melee_max_pct * 0.01f, 0.01f, 1.0f);
-                const float start_s = (std::min)(max_s, std::clamp(g_cfg.melee_start_scale, 0.0f, 1.0f));
-                const float step_s = std::clamp(g_cfg.melee_step_pct * 0.01f, 0.0f, 1.0f);
-                want_scale = (std::min)(max_s, start_s + step_s * float(t.melee_hits - 1));
-            }
-            // Engine modifier handles normal punches up front; only refund delta for pistol-whips, <5% start scale,
-            // or an unlocked swing onto a fresher ped.
-            if (now > 0 && raw_drop > 0 && want_scale < applied - 0.01f) {
-                const int32_t target_keep = g_cfg.melee_training
-                    ? (std::max)(1, int32_t(float(raw_drop) * want_scale + 0.5f))
-                    : int32_t(float(raw_drop) * want_scale + 0.5f);
-                const int32_t refund = drop - target_keep;
-                if (refund > 0) {
-                    const int32_t restored = (std::min)(t.max_health, now + refund);
-                    if (restored > now) {
-                        g_inv.invoke_void(vise::natives::ENTITY::SET_ENTITY_HEALTH, h, restored, vise::NativeHandle{}, false, false);
-                        t.health = restored;
-                        drop = (std::max)(0, drop - (restored - now));
-                    }
-                }
-            }
-            melee_scale::update(player, partner, your_group);
-            if (is_fist_or_blunt && g_cfg.melee_hitstop &&
-                (!g_cfg.hitstop_strong_only || now <= 0 || float(raw_drop) >= g_cfg.hitstop_strong_threshold)) {
-                const float hs_speed = std::clamp(g_cfg.hitstop_scale_pct * 0.01f, 0.05f, 0.90f);
-                const float hs_dur = std::clamp(g_cfg.hitstop_duration_ms * 0.001f, 0.010f, 0.150f);
-                const float hs_cd = std::clamp(g_cfg.hitstop_cooldown_ms * 0.001f, 0.0f, 2.0f);
-                slowmo::trigger_hitstop(hs_speed, hs_dur, hs_cd);
-            }
-            if (is_fist_or_blunt) {
-                const bool head_hit = !part || part->limb == 0;
-                if (g_cfg.melee_facial_injuries && head_hit && t.melee_hits >= 2 && t.melee_hits <= 8 && (t.melee_hits % 2 == 0))
-                    apply_facial_injury(h, t.melee_hits);
-                if (g_cfg.melee_blood_pools && t.melee_hits >= 3 && t.melee_splats < 3 && g_time - t.last_splat_at >= 2.5) {
-                    t.last_splat_at = g_time;
-                    ++t.melee_splats;
-                    const float height = g_inv.call<float>(vise::natives::ENTITY::GET_ENTITY_HEIGHT_ABOVE_GROUND, h);
-                    const float a = g_rng.next() * 6.2831853f, r = 0.25f * g_rng.next();
-                    const vise::Vec3 floor{at.x + std::cos(a) * r, at.y + std::sin(a) * r, at.z - (std::isfinite(height) ? height : 0.f)};
-                    // Fixed small non-growing splat (growRate=0 completes in one tick instead of expanding for 20 s).
-                    g_inv.invoke_void(vise::natives::GRAPHICS::_ADD_BLOOD_POOL_AT_COORDS_WITH_PARAMS,
-                                      floor, 0.14f, 0.14f, 0.0f, int32_t(0), int32_t(0), false);
-                }
-            }
-        }
 
         // What comes off, by the tuning of the weapon (or its type) that did it:
         //  - an explosion right on top of the body, heavy enough for the torso: everything
@@ -2408,20 +2138,6 @@ void read_config()
     g_cfg.realistic_weapons = read_bool("RealisticWeapons", d.realistic_weapons);
     g_cfg.dismember_chance = read_float("DismemberChance", d.dismember_chance, 0.f, 100.f);
     g_cfg.damage_threshold_scale = read_float("DamageThresholdScale", d.damage_threshold_scale, 0.25f, 3.f);
-    g_cfg.brutal_fistfights = read_bool("BrutalFistfights", d.brutal_fistfights);
-    g_cfg.melee_training = read_bool("MeleeTraining", d.melee_training);
-    g_cfg.melee_facial_injuries = read_bool("MeleeFacialInjuries", d.melee_facial_injuries);
-    g_cfg.melee_blood_pools = read_bool("MeleeBloodPools", d.melee_blood_pools);
-    g_cfg.melee_start_scale = read_float("MeleeStartScale", d.melee_start_scale, 0.f, 1.f);
-    g_cfg.melee_step_pct = read_float("MeleeStepPct", d.melee_step_pct, 0.f, 100.f);
-    g_cfg.melee_max_pct = read_float("MeleeMaxPct", d.melee_max_pct, 1.f, 100.f);
-    g_cfg.melee_reset_ms = read_float("MeleeResetMs", d.melee_reset_ms, 500.f, 10000.f);
-    g_cfg.melee_hitstop = read_bool("MeleeHitstop", d.melee_hitstop);
-    g_cfg.hitstop_duration_ms = read_float("HitstopDurationMs", d.hitstop_duration_ms, 10.f, 150.f);
-    g_cfg.hitstop_scale_pct = read_float("HitstopScalePct", d.hitstop_scale_pct, 5.f, 90.f);
-    g_cfg.hitstop_cooldown_ms = read_float("HitstopCooldownMs", d.hitstop_cooldown_ms, 0.f, 2000.f);
-    g_cfg.hitstop_strong_only = read_bool("HitstopStrongOnly", d.hitstop_strong_only);
-    g_cfg.hitstop_strong_threshold = read_float("HitstopStrongThreshold", d.hitstop_strong_threshold, 1.f, 100.f);
     g_cfg.seamless_slowmo = read_bool("SeamlessSlowMo", d.seamless_slowmo);
     g_cfg.seamless_slowmo_chance = read_float("SeamlessSlowMoChance", d.seamless_slowmo_chance, 0.f, 100.f);
     g_cfg.keep_corpses = read_bool("KeepCorpses", d.keep_corpses);
@@ -2526,20 +2242,6 @@ template <class W> void emit_config(W&& w)
     w("RealisticWeapons", g_cfg.realistic_weapons ? "true" : "false");
     f("DismemberChance", g_cfg.dismember_chance);
     f("DamageThresholdScale", g_cfg.damage_threshold_scale);
-    w("BrutalFistfights", g_cfg.brutal_fistfights ? "true" : "false");
-    w("MeleeTraining", g_cfg.melee_training ? "true" : "false");
-    w("MeleeFacialInjuries", g_cfg.melee_facial_injuries ? "true" : "false");
-    w("MeleeBloodPools", g_cfg.melee_blood_pools ? "true" : "false");
-    f("MeleeStartScale", g_cfg.melee_start_scale);
-    f("MeleeStepPct", g_cfg.melee_step_pct);
-    f("MeleeMaxPct", g_cfg.melee_max_pct);
-    f("MeleeResetMs", g_cfg.melee_reset_ms);
-    w("MeleeHitstop", g_cfg.melee_hitstop ? "true" : "false");
-    f("HitstopDurationMs", g_cfg.hitstop_duration_ms);
-    f("HitstopScalePct", g_cfg.hitstop_scale_pct);
-    f("HitstopCooldownMs", g_cfg.hitstop_cooldown_ms);
-    w("HitstopStrongOnly", g_cfg.hitstop_strong_only ? "true" : "false");
-    f("HitstopStrongThreshold", g_cfg.hitstop_strong_threshold);
     w("SeamlessSlowMo", g_cfg.seamless_slowmo ? "true" : "false");
     f("SeamlessSlowMoChance", g_cfg.seamless_slowmo_chance);
     w("KeepCorpses", g_cfg.keep_corpses ? "true" : "false");
@@ -2712,7 +2414,7 @@ namespace guide { bool available(); void open(); }
 
 namespace menu {
 enum Row { IniApply, IniAlwaysApply, IniStopAsking, Guide, Enabled, Dismemberment, MeleeDismember, BladeDismember,
-           DismemberChance, ThresholdScale, BrutalFistfights, MeleeBloodPools, SeamlessSlowMo, SurviveSmall, SurviveLarge, Dying,
+           DismemberChance, ThresholdScale, SeamlessSlowMo, SurviveSmall, SurviveLarge, Dying,
            Spare, SpareStory, Blood, Logging, IniMode,
            KillCam, CamRange, SlowSpeed, Cooldown, CamKind, CamFirst, CamLast = CamFirst + 5 * 5 - 1, CamMore, AdvLongFrom, AdvHold, AdvFreeze, AdvFly,
            TMode, TType, TWeapon, TOwn, TCut, TPartFirst, TPartLast = TPartFirst + kTuneParts - 1, TFallTo, TFallFrom, TFallMin,
@@ -2809,8 +2511,6 @@ bool* flag(int row)
     case Dismemberment: return &g_cfg.dismemberment;
     case MeleeDismember: return &g_cfg.melee_dismember;
     case BladeDismember: return &g_cfg.blade_dismember;
-    case BrutalFistfights: return &g_cfg.brutal_fistfights;
-    case MeleeBloodPools: return &g_cfg.melee_blood_pools;
     case SeamlessSlowMo: return &g_cfg.seamless_slowmo;
     case TOwn: return &s_own;
     case TCut: return &s_cut;
@@ -2845,8 +2545,6 @@ std::array<std::string, Count> labels()
         std::snprintf(b, sizeof b, "Damage threshold scale: %.3gx (press to change)", g_cfg.damage_threshold_scale);
         l[ThresholdScale] = b;
     }
-    l[BrutalFistfights] = "Brutal fistfights";
-    l[MeleeBloodPools] = "Fistfight ground blood splats";
     l[SeamlessSlowMo] = "Seamless kill slow-mo (when Kill cam is off)";
     l[Dying] = "Maimed peds crawl and die slowly";
     std::snprintf(b, sizeof b, "   Lose a hand or a foot: %.0f%% live on, writhing (press to change)", g_cfg.survive_small);
@@ -2953,7 +2651,7 @@ std::array<std::string, Count> labels()
         l[TDrop] = b;
     }
     l[TuneRealism] = "Load the Realistic Weapons tuning";
-    l[TuneScaled] = "Load the Rockstar Weapons tuning (the default)";
+    l[TuneScaled] = "Load the default weapon tuning";
     std::snprintf(b, sizeof b, "Your presets: slot %d of %d%s (press for the next)", sel_preset + 1, kPresets, preset_saved(sel_preset) ? "" : ", empty");
     l[PresetSlot] = b;
     for (int k = 0; k < kPresets; ++k) {
@@ -2997,14 +2695,12 @@ const char* describe(int row)
             ? "Saves every Overkill setting as it is now (all pages) to this preset slot in overkill.ini, replacing what was there."
             : "Loads every Overkill setting from this preset slot, replacing the current ones (logging stays as it is).";
     switch (row) {
-    case Enabled: return "Master switch for Brutal Overkill dismemberment, slow motion, and fistfights.";
-    case Dismemberment: return "Turn off to disable limb and explosion dismemberment while keeping Brutal Fistfights and slow motion.";
+    case Enabled: return "Master switch for Brutal Overkill dismemberment, bleed-out, and kill slow motion.";
+    case Dismemberment: return "Turn off to disable limb and explosion dismemberment while keeping kill slow motion.";
     case MeleeDismember: return "Off stops pistol-whips and punches from blowing off heads.";
     case BladeDismember: return "Allow knives and bladed weapons to sever limbs.";
     case DismemberChance: return "Global chance for qualifying hits to sever a limb. Each press steps through 0, 10, 25, 50, 75, 90 and 100%.";
     case ThresholdScale: return "Multiplier on all body-part damage thresholds: higher requires heavier hits. Each press steps through x0.25 to x3.";
-    case BrutalFistfights: return "Punches start lighter and ramp up per strike so fistfights last longer (fine-tune in PengVIn Mod Settings).";
-    case MeleeBloodPools: return "Optional small bounded blood splats on the ground during prolonged fistfights (off by default).";
     case SeamlessSlowMo: return "Smooth kill slow motion without moving your camera while Kill cam is off.";
     case TMode: return "Simple: one tuning for all weapons. By weapon type: per weapon class. By weapon: per type plus individual weapon overrides. Settings in each mode are preserved when switching.";
     case TType: return "The weapon type to show and change below. Types are the game's own weapon groups; SMGs are split into compact (one-handed) and full-size. Explosions, Vehicles and Fists cover hits with no listed weapon.";
@@ -3063,10 +2759,10 @@ void tick()
     const MenuApi* now = resolve();
     if (now != api) { api = nullptr; page = 0; cam_page = 0; tune_page = 0; presets_page = 0; items.fill(0); shown.clear(); }
     if (!api && now && g_time >= retry) {
-        if (now->submenu(page_id, "Brutal Overkill", "Configurable dismemberment, seamless slow-mo, and Brutal Fistfights.", &page) == VISE_OK &&
+        if (now->submenu(page_id, "Brutal Overkill", "Configurable dismemberment, realistic weapon presets, and seamless kill slow-mo.", &page) == VISE_OK &&
             now->submenu(cam_page_id, "Brutal Overkill: Kill cam", "Slow motion and a camera on your kills: which kills, basic or advanced, how often and how long.", &cam_page) == VISE_OK &&
             now->submenu(tune_page_id, "Brutal Overkill: Weapons and gore", "What it takes to cut, per weapon type and per weapon: each body part, range falloff, and whether limbs drop or fly.", &tune_page) == VISE_OK &&
-            now->submenu(presets_page_id, "Brutal Overkill: Presets", "Load the built-in Realistic Weapons or Rockstar Weapons tuning, or save all your Overkill settings to a preset slot and load them back.", &presets_page) == VISE_OK) {
+            now->submenu(presets_page_id, "Brutal Overkill: Presets", "Load the built-in Realistic Weapons or default weapon tuning, or save all your Overkill settings to a preset slot and load them back.", &presets_page) == VISE_OK) {
             api = now;
             logf(VISE_LOG_INFO, "overkill: VISE menu pages registered (Extensions & Custom Menus > Brutal Overkill)");
         } else {
@@ -3143,7 +2839,7 @@ void tick()
         else if (row == TuneRealism || row == TuneScaled) {
             g_cfg.realistic_weapons = (row == TuneRealism);
             apply_style(row == TuneScaled);
-            if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: loaded the %s tuning", row == TuneScaled ? "Rockstar Weapons" : "Realistic Weapons");
+            if (g_cfg.log) logf(VISE_LOG_INFO, "overkill: loaded the %s tuning", row == TuneScaled ? "default weapon" : "Realistic Weapons");
         }
         else if (row == DismemberChance) {
             cycle(g_cfg.dismember_chance, {0.f, 10.f, 25.f, 50.f, 75.f, 90.f, 100.f});
@@ -3285,7 +2981,7 @@ void build()
     }
     api->add_link(c, root, "Overkill: Kill cam", "Slow motion and a camera on your kills: which kills, basic or advanced, how often and how long.", cam);
     api->add_link(c, root, "Overkill: Weapons and gore", "What it takes to cut, per weapon type and per weapon: each body part, range falloff, and whether limbs drop or fly.", tune);
-    api->add_link(c, root, "Overkill: Presets", "Load the built-in Realistic Weapons or Rockstar Weapons tuning, or save all your Overkill settings to a preset slot and load them back.", presets);
+    api->add_link(c, root, "Overkill: Presets", "Load the built-in Realistic Weapons or default weapon tuning, or save all your Overkill settings to a preset slot and load them back.", presets);
     built = true;
     logf(VISE_LOG_INFO, "overkill: settings pages added to Kerosene (Addons > Overkill)");
 }
@@ -3488,7 +3184,7 @@ void press_row(int r)
     if (bool* f = flag(r)) on_toggle(user, *f ? 0 : 1);
     else on_action(user);
     if (r == TuneScaled || r == TuneRealism) {
-        flash = r == TuneScaled ? "Rockstar Weapons tuning loaded" : "Realistic Weapons tuning loaded";
+        flash = r == TuneScaled ? "Default weapon tuning loaded" : "Realistic Weapons tuning loaded";
         flash_until = g_time + 2.5;
     }
 }
@@ -3903,25 +3599,7 @@ inline void tick(double dt)
         slowmo::stop();
         fine_time::sync_idle();
         corpses::release_all();
-        melee_scale::restore();
-        if (g_training_applied) {
-            g_inv.invoke_void(vise::natives::PED::RESET_AI_MELEE_WEAPON_DAMAGE_MODIFIER);
-            g_training_applied = false;
-        }
         return;
-    }
-    {
-        static double next_training_refresh = 0;
-        if (g_cfg.melee_training) {
-            if (!g_training_applied || g_time >= next_training_refresh) {
-                g_inv.invoke_void(vise::natives::PED::SET_AI_MELEE_WEAPON_DAMAGE_MODIFIER, 0.15f);
-                g_training_applied = true;
-                next_training_refresh = g_time + 2.0;
-            }
-        } else if (g_training_applied) {
-            g_inv.invoke_void(vise::natives::PED::RESET_AI_MELEE_WEAPON_DAMAGE_MODIFIER);
-            g_training_applied = false;
-        }
     }
     slowmo::tick();
     corpses::tick();
@@ -3944,11 +3622,6 @@ inline void stop()
     native_gore::disable();
     slowmo::stop();
     corpses::release_all();
-    melee_scale::restore();
-    if (g_training_applied) {
-        g_inv.invoke_void(vise::natives::PED::RESET_AI_MELEE_WEAPON_DAMAGE_MODIFIER);
-        g_training_applied = false;
-    }
     fine_time::remove();
     drop_menu();
 #ifdef _WIN32
