@@ -65,7 +65,9 @@ vise_status_t invoke(void*, uint64_t hash, vise_native_ctx_v1* c)
     case ENTITY::GET_ENTITY_COORDS: r = std::bit_cast<uint32_t>(a[0] == 11 ? 1.f : 1.f + distance_m); break;
     case WEAPON::GET_CURRENT_PED_WEAPON: *reinterpret_cast<uint32_t*>(a[2]) = gun; r = 1; break;
     case WEAPON::GET_PED_AMMO_TYPE_FROM_WEAPON: r = ammo; break;
-    case PED::GET_PED_LAST_DAMAGE_BONE: *reinterpret_cast<uint32_t*>(a[2]) = bone; r = 1; break;
+    case PED::GET_PED_LAST_DAMAGE_BONE:
+        if (bone) { *reinterpret_cast<uint32_t*>(a[2]) = bone; r = 1; }
+        break;
     }
     return VISE_OK;
 }
@@ -171,6 +173,12 @@ int main()
     // A protected chest stops spillover. Either shoulder can be covered independently.
     cover = trauma::kBoneTagSpine3;
     assert(!shot(120));
+    bone = 0; // No hit bone reported. The torso fallback must respect the vest too.
+    assert(!shot(60));
+    assert(g_peds[0].tr.torso_blasts == 0 && g_peds[0].tr.stage[trauma::ZTorso] == 0);
+    cover = 0;
+    assert(shot(60) & shoulders);
+    bone = joaat32("SKEL_Spine2");
     cover = trauma::kBoneTagLUpperArm;
     for (int i = 0; i < 100; ++i) assert(shot(60) == (1ull << game::RUpperArm));
     second_cover = trauma::kBoneTagRUpperArm;

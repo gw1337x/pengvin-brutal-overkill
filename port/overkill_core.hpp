@@ -3175,7 +3175,9 @@ void scan()
         const trauma::Zone zone = part ? trauma::zone_of_limb(part->limb) : trauma::ZTorso;
         const uint32_t armour = is_firearm_type(src.type) && !explosive && !src.is_melee
             ? trauma::protected_zones(h, reinterpret_cast<uintptr_t>(ent)) : 0;
-        if (part && (armour & (1u << zone))) {
+        // A missing hit bone falls back to torso for both trauma and spillover.
+        // Apply the same fallback when checking whether a plate covers the hit.
+        if (armour & (1u << zone)) {
             if (g_cfg.locational_trauma && (!corpse || g_cfg.post_mortem)) {
                 const float bruise = hit * trauma::buildup_scale(src.type, src.weapon) * .20f;
                 t.tr.dmg[zone] = (std::max)(t.tr.dmg[zone], (std::min)(.44f, t.tr.dmg[zone] + bruise));
