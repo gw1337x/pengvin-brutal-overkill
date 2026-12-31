@@ -13,7 +13,7 @@ Use PengVIn Mod Settings, the optional VISE menu, or `overkill.ini`. The new AI 
 
 ### Weapon presets
 
-Balanced brings back the 1.1.7 limb thresholds for ordinary firearms. Within 3 m a shotgun blast to the torso can take a shoulder on the first hit if it clears the upper-arm threshold. Weaker hits can still cause fractures. Distance, armour and ammunition still matter.
+Balanced brings back the 1.1.7 limb thresholds for ordinary firearms. Within 3 m a shotgun blast to the torso can take a shoulder on the first hit if it clears the upper-arm threshold. With default settings, from 3 m to under 4.5 m the first chest hit can fracture a shoulder but cannot take it off. Against a fresh 150 HP target, a 22-damage SMG round can qualify on a hand or foot. A full upper-arm cut takes four such hits to the same arm with default trauma buildup. Distance, armour and ammunition still matter.
 
 | Chance on a qualifying hit | Realistic | Balanced | Overkill |
 | --- | ---: | ---: | ---: |
@@ -24,7 +24,7 @@ Balanced brings back the 1.1.7 limb thresholds for ordinary firearms. Within 3 m
 | Full-power and .50 rifles | 80% | 95% | 100% |
 | Explosives | 90% | 100% | 100% |
 
-The global dismemberment chance scales these rolls. Existing per-weapon and type overrides in `overkill.ini` still take priority. To replace old tuning, save any custom settings first, then switch to another preset and back in Mod Settings.
+The global dismemberment chance scales these rolls. Complete, untouched 1.2.3 preset tables update automatically. Partial or customised tables in `overkill.ini` keep their overrides. To replace old tuning, back up custom settings first. After entering the world, switch to another preset in Mod Settings, let it apply, then switch back.
 
 ## What's New in 1.2.x
 

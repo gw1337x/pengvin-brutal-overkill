@@ -1803,9 +1803,34 @@ inline Level style_level(PClass c, Style s, int type)
     }
 }
 
-Tune class_tune(PClass c, Style s, int type = TOther)
+// Frozen 1.2.3 firearm and blast rows, only for recognizing automatically saved presets.
+inline Level legacy_level(PClass c, Style s, int type)
 {
-    const Level l = style_level(c, s, type);
+    constexpr float N = kNever;
+    constexpr Level none = {{N, N, N, N, N, N, N, .5f}, 1.f};
+    auto gun = [](float chance) { return Level{{.45f, .12f, .2f, .35f, .12f, .2f, .35f, .4f}, chance}; };
+    auto pick = [&](const Level& realistic, const Level& balanced, const Level& overkill) {
+        return s == Realistic ? realistic : s == Balanced ? balanced : overkill;
+    };
+    switch (c) {
+    case PcSmall: return pick(none, {{N, .35f, N, N, .35f, N, N, .5f}, .15f}, gun(.5f));
+    case PcPistol: return pick(none, {{N, .3f, .55f, N, .3f, .6f, N, .5f}, .2f}, gun(.6f));
+    case PcMagnum: return pick({{N, .6f, N, N, N, N, N, .5f}, .1f}, {{.9f, .25f, .4f, .65f, .25f, .45f, .65f, .45f}, .35f}, gun(.8f));
+    case PcIntermediate:
+        return pick({{N, .5f, N, N, .6f, N, N, .45f}, .1f}, {{.9f, .2f, .35f, .65f, .2f, .4f, .65f, .4f}, .25f}, gun(.6f));
+    case PcFull: return pick({{.9f, .4f, .7f, N, .4f, .8f, N, .4f}, .25f}, {{.7f, .2f, .3f, .55f, .2f, .35f, .6f, .4f}, .4f}, gun(.8f));
+    case PcFifty: return pick({{.4f, .15f, .25f, .4f, .15f, .25f, .45f, .35f}, .7f}, {{.4f, .15f, .2f, .35f, .15f, .2f, .4f, .35f}, .85f}, {{.15f, .1f, .1f, .2f, .1f, .1f, .2f, .3f}, .95f});
+    case PcBuck: case PcLongBuck: return pick({{.7f, .3f, .5f, N, .3f, .6f, N, .4f}, .35f}, {{.65f, .25f, .35f, .6f, .25f, .4f, .65f, .4f}, .6f}, gun(.85f));
+    case PcSawn: return pick({{.7f, .3f, .5f, N, .3f, .6f, N, .4f}, .4f}, {{.65f, .25f, .35f, .6f, .25f, .4f, .65f, .4f}, .7f}, gun(.9f));
+    case PcExplosive:
+        return pick({{.5f, .25f, .3f, .5f, .25f, .3f, .5f, .35f}, .8f}, {{.3f, .15f, .2f, .4f, .15f, .2f, .4f, .3f}, .9f}, {{.1f, .1f, .1f, .1f, .1f, .1f, .1f, .25f}, 1.f});
+    default: return style_level(c, s, type);
+    }
+}
+
+Tune class_tune(PClass c, Style s, int type = TOther, bool legacy = false)
+{
+    const Level l = legacy ? legacy_level(c, s, type) : style_level(c, s, type);
     Tune t;
     t.own = true;
     t.chance = l.chance;
@@ -2995,8 +3020,17 @@ void scan()
             uint32_t kb = 0;
             const BonePart* kp = hit_part(h, kb);
             const bool headshot = (t.cut & kHeadMask) != 0 || (kp && (kp->limb == game::Head || kp->limb == game::HeadBlast));
-            if (!settling && !mortal::rubber(hit_ammo))
-                slowmo::on_kill(h, player, is_bleeding(h), headshot, g_time - t.by_player < 1.2);
+            if (!settling && !mortal::rubber(hit_ammo) && (g_cfg.kill_cam || g_cfg.seamless_slowmo)) {
+                // Match the trauma path when the damage hook is off or has no sample.
+                bool rubber = false;
+                if (!hit_ammo && !g_inv.call<bool>(vise::natives::ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_VEHICLE, h)) {
+                    const auto pos = g_inv.call<vise::Vec3>(vise::natives::ENTITY::GET_ENTITY_COORDS, h, true);
+                    bool molotov = false;
+                    if (!has_explosive_blast(vise::game::Fire(g_inv), pos, g_cfg.explosion_radius, molotov))
+                        rubber = rubber_in_use(hit_source(h, player, pos, false, false, true));
+                }
+                if (!rubber) slowmo::on_kill(h, player, is_bleeding(h), headshot, g_time - t.by_player < 1.2);
+            }
             t.dead_at = g_time;
             t.corpse_ready = false;
             if (g_cfg.keep_corpses && !settling && g_time - t.seen_at >= 3.0 && !is_spared_now)
@@ -3349,7 +3383,7 @@ void scan()
         limbs &= ~t.cut;
 
         // If full sever did not fire, try Stage 2 engine compound-fracture / partial mangled limb (bits 15..22)!
-        if (!limbs && g_cfg.dismemberment && g_cfg.partial_limb_damage && allow_trauma && !melee_blocked &&
+        if (!limbs && combined_chance > 0.f && g_cfg.dismemberment && g_cfg.partial_limb_damage && allow_trauma && !melee_blocked &&
             tune.cut && part && part->limb >= game::LHand && t.tr.stage[zone] >= 2 && !limb_gone(t.cut, part->limb)) {
             const int pbit = trauma::partial_bit_for(part->limb);
             if (pbit >= 15 && !(t.mangled & (1ull << pbit))) {
@@ -3443,6 +3477,28 @@ float read_float(const char* key, float def, float lo, float hi)
     const float f = static_cast<float>(std::atof(v));
     return std::isfinite(f) ? std::clamp(f, lo, hi) : def;
 }
+void upgrade_stock_tuning()
+{
+    // Earlier versions could persist the entire preset as overrides. Require
+    // every row to match the old generated text before replacing anything.
+    if (g_tune.mode != ModeWeapon) return;
+    const auto style = static_cast<Style>(std::clamp(g_cfg.weapon_preset, 0, 2));
+    auto matches = [](const std::string& key, const Tune& expected) {
+        char saved[512];
+        os::ini_read(g_section, key.c_str(), "", saved, sizeof saved, g_ini);
+        return tune_text(expected, true) == saved;
+    };
+    for (int t = 0; t < kTypes; ++t)
+        if (!matches(type_key(t), class_tune(kTypeClass[t], style, t, true))) return;
+    for (int w = 0; w < kWeaponCount; ++w) {
+        const auto& weapon = kWeapons[w];
+        auto expected = class_tune(weapon.cls, style, weapon.type, true);
+        expected.own = weapon.cls != kTypeClass[weapon.type];
+        if (!matches(weapon_key(w), expected)) return;
+    }
+    apply_style(style);
+}
+
 // The tuning: Tuning, Simple, Type.<type>, Weapon.<weapon>. Missing keys get the selected base style
 // (default weapon tuning when RealisticWeapons=false, Realistic Weapons when true); a missing Simple is made from
 // 1.0's per-part keys (Cut<Part>, PartThresholds, HealthShare).
@@ -4975,6 +5031,7 @@ inline bool start(const vise_host_api_v1* host, uintptr_t image_base, const char
     read_config();
     if (!ini_stamp()) save_config();
     const ConfigText before_host = config_text();
+    upgrade_stock_tuning();
     apply_host_settings();
     save_changed(before_host);
     g_ini_seen = ini_stamp();
@@ -5116,6 +5173,7 @@ inline void stop()
     g_ng_mode = NgOff;
     g_ng_chance = -1.f;
     slowmo::stop();
+    kill_effects::modifier = -1; // No more retries after shutdown.
     corpses::release_all();
     fine_time::remove();
     drop_menu();

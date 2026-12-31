@@ -17,6 +17,7 @@ bool read_memory(uintptr_t address, uint8_t* out, size_t size)
 {
     uint64_t value;
     switch (address) {
+    case slowmo::scale_rva: value = std::bit_cast<uint32_t>(1.f); break;
     case 0x700110: value = 0x900100; break;
     case 0x900104: value = second_cover; break;
     case 0x700010: value = 0x900000; break;
@@ -57,6 +58,7 @@ vise_status_t invoke(void*, uint64_t hash, vise_native_ctx_v1* c)
     switch (hash) {
     case PED::_GET_PED_ARMOUR_ON_BODY_PART: r = std::bit_cast<uint32_t>(((cover && !a[2]) || (second_cover && a[2] == 1)) ? 15.f : 0.f); break;
     case PLAYER::GET_PLAYER_PED: case ENTITY::_GET_ENTITY_MOST_RECENT_DAMAGER: r = 11; break;
+    case slowmo::HAS_DAMAGED_BY_ENTITY:
     case ENTITY::IS_ENTITY_A_PED: case ENTITY::DOES_ENTITY_EXIST: case ENTITY::GET_ENTITY_CAN_BE_DAMAGED:
     case PED::IS_PED_HUMAN: case ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ANY_PED: case PED::IS_PED_SHOOTING:
         r = 1; break;
@@ -72,7 +74,7 @@ vise_status_t invoke(void*, uint64_t hash, vise_native_ctx_v1* c)
     return VISE_OK;
 }
 
-uint64_t shot(uint32_t damage, float range = 1.f)
+uint64_t shot(uint32_t damage, float range = 1.f, bool sampled = true)
 {
     g_peds.clear();
     g_bleeders.clear();
@@ -85,7 +87,8 @@ uint64_t shot(uint32_t damage, float range = 1.f)
     assert(g_peds.size() == 1 && !g_peds[0].skip && g_peds[0].health == 150);
     g_time += 4;
     hp -= damage;
-    mortal::slots[0].ammo.store((uint64_t(os::tick_ms()) << 32) | ammo);
+    slowmo::last_shot = g_time;
+    if (sampled) mortal::slots[0].ammo.store((uint64_t(os::tick_ms()) << 32) | ammo);
     scan();
     return requested;
 }
@@ -135,6 +138,7 @@ int main()
     pengvin::Host host{};
     pengvin::host = &host;
     host.memory.read = read_memory;
+    host.memory.write = [](uintptr_t, const uint8_t*, size_t) { return true; };
     host.memory.call_win64 = call_host;
     host.title_timestamp = 1794606036;
     game::available = true;
@@ -157,7 +161,7 @@ int main()
     ammo = 0x892b58a7;
     assert(shot(120, 16.f) == 0); // beyond falloff
     g_cfg.dismember_chance = 0;
-    assert(!(shot(120) & arm));
+    assert(shot(120) == 0); // no fallback fracture at zero chance
     g_cfg.dismember_chance = 100;
     bone = joaat32("SKEL_Spine2");
     const uint64_t shoulders = arm | (1ull << game::RUpperArm);
@@ -191,5 +195,45 @@ int main()
     assert(!shot(120));
     cover = 0;
     assert(shot(120) == arm);
+    // At normal SMG damage the qualifying hit is part of a burst.
+    apply_style(Balanced);
+    struct Burst { uint32_t weapon, damage, hits; };
+    for (auto b : {Burst{0x3B209582u, 16, 5}, Burst{0x9B877501u, 22, 4}, Burst{0x78F78BADu, 26, 3}}) {
+        gun = b.weapon;
+        ammo = 0x0adbddfa;
+        int cuts = 0;
+        for (int trial = 0; trial < 1000; ++trial) {
+            assert(!shot(b.damage));
+            for (uint32_t i = 2; i <= b.hits; ++i) {
+                hp -= b.damage;
+                g_time += 0.08;
+                scan();
+                if (i < b.hits) assert(!requested);
+            }
+            cuts += requested == arm;
+        }
+        std::printf("Balanced SMG %u damage x %u: %d full cuts / 1000\n", b.damage, b.hits, cuts);
+        assert(std::abs(cuts - 450) < 70);
+    }
+    gun = 0x73C0E6BDu;
+    bone = joaat32("SKEL_Spine2");
+    apply_style(Overkill);
+    assert(shot(60, 2.99f) & shoulders);
+    assert(!shot(60, 3.f));
+    assert(shot(120, 3.2f) & ((1ull << game::LUpperArmPartial) | (1ull << game::RUpperArmPartial)));
+    bone = joaat32("SKEL_L_UpperArm");
+    apply_style(Balanced);
+    g_cfg.dismember_chance = 50;
+    int scaled = 0;
+    for (int i = 0; i < 1000; ++i) scaled += shot(60) == arm;
+    assert(std::abs(scaled - 475) < 70);
+    g_cfg.dismember_chance = 100;
+    g_cfg.mortal_hits_only = false;
+    g_cfg.seamless_slowmo_chance = 100;
+    ammo = 0x35d5873du;
+    assert(!shot(150, 1.f, false) && !slowmo::active);
+    ammo = 0x892b58a7;
+    shot(150, 1.f, false);
+    assert(slowmo::active);
     std::puts("Preset tests passed");
 }
